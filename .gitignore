@@ -1,0 +1,24 @@
+# Gradle / Android
+.gradle/
+.kotlin/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.continue/
+
+# Keystores and local secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+secrets.properties
+
+# OS / editor noise
+.DS_Store
+*.swp
+*~
+
+# Spike build output (probe APK is intentionally kept)
+spikes/wear-role-probe/build/
