@@ -103,6 +103,7 @@ fun HomeDisplayScreen(
     wakePhrase: String,
     oledMode: Boolean,
     kioskMode: Boolean,
+    mainViewResetNonce: Int,
     onStopSpeaking: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
@@ -151,6 +152,13 @@ fun HomeDisplayScreen(
         } else if (wasActive) {
             wasActive = false
             interactionNonce++
+        }
+    }
+
+    LaunchedEffect(mainViewResetNonce) {
+        if (mainViewResetNonce > 0) {
+            wasActive = false
+            dimmed = true
         }
     }
 

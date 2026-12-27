@@ -9,6 +9,8 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -60,6 +62,46 @@ class ProviderClientTest {
             ProviderClient.normalizeBase("https://models.inference.ai.azure.com")
         )
         assertEquals("https://host/v2", ProviderClient.normalizeBase("https://host/v2"))
+    }
+
+    @Test
+    fun `reuses http clients with matching tls policy`() {
+        val secureA = HttpClientFactory.buildForUrl("https://one.example/v1", allowInsecureTls = false)
+        val secureB = HttpClientFactory.buildForUrl("https://two.example/v1", allowInsecureTls = false)
+        val insecure = HttpClientFactory.buildForUrl("http://local.example/v1", allowInsecureTls = true)
+        assertSame(secureA, secureB)
+        assertNotSame(secureA, insecure)
+    }
+
+    @Test
+    fun `does not follow redirects or forward credentials`() = runBlocking {
+        val target = MockWebServer()
+        target.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .setHeader("Location", target.url("/steal").toString())
+            )
+            val config = ProviderConfig(
+                name = "redirect-test",
+                baseUrl = server.url("/v1").toString(),
+                model = "test-model",
+                allowInsecureTls = true,
+                headers = mapOf("X-Custom-Auth" to "custom-secret")
+            )
+            try {
+                client.streamChat(config, "api-secret", listOf(ChatMessage("user", "hi"))).toList()
+                fail("Expected redirect response to fail")
+            } catch (_: ProviderException) {
+                // Expected: 3xx is surfaced as an HTTP error, not followed.
+            }
+            assertEquals(0, target.requestCount)
+            val recorded = server.takeRequest()
+            assertEquals("custom-secret", recorded.getHeader("X-Custom-Auth"))
+        } finally {
+            target.shutdown()
+        }
     }
 
     @Test

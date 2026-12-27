@@ -253,10 +253,10 @@ service or any network audio.
 
 ## Security / privacy notes
 
-- API keys are encrypted with a non-exportable Android Keystore AES-GCM key;
-  backups are disabled (`allowBackup=false`). Custom provider/MCP headers are
-  stored in app-private DataStore without separate encryption, so put secrets
-  in the dedicated API key / OAuth fields, not custom headers.
+- API keys, OAuth tokens/client secrets, and custom provider/MCP headers are
+  encrypted with a non-exportable Android Keystore AES-GCM key; backups are
+  disabled (`allowBackup=false`). Legacy plaintext headers are migrated into
+  encrypted storage on startup.
 - Wake-word phrases and calibration data are stored locally in app-private
   storage; wake-word audio is processed in memory. Speech recognition audio is
   also processed in memory unless you explicitly enable **Settings → Advanced →
@@ -268,9 +268,11 @@ service or any network audio.
   English KWS model entirely on-device. No audio is sent to a speech service.
 - **MCP** is controlled from the **MCP** section. Only enabled servers are
   contacted; tool calls run against the configured endpoint with the headers
-  and OAuth tokens you provide. OAuth tokens/client secrets are encrypted at
-  rest. Custom headers are only sent to the configured server origin during
-  OAuth metadata discovery. Disable a server to remove its tools from chat.
+  and OAuth tokens you provide. OAuth tokens/client secrets and custom headers
+  are encrypted at rest. Custom headers are only sent to the configured server
+  origin during OAuth metadata discovery. Remote MCP sampling is disabled and
+  the app does not expose its filesystem roots to MCP servers. Disable a server
+  to remove its tools from chat.
 - **Shell tool** is controlled by **Settings → Advanced / Allow shell commands**
   and is **disabled by default**. When enabled the model can run
   `/system/bin/sh -c <command>` as the app's own UID — no root, no access
@@ -283,11 +285,11 @@ service or any network audio.
   still reach the rest of the app sandbox because Android does not allow
   unprivileged chroot/namespaces.
 - No analytics, crash upload, or remote logging.
-- Network traffic is HTTPS by default and HTTPS-to-HTTP redirects are blocked
-  unless a profile explicitly enables insecure connections. Cleartext traffic
-  is disabled globally in the manifest; plain HTTP is permitted only for hosts
-  explicitly enabled in an insecure profile/server. Untrusted certificates are
-  also opt-in per profile/server.
+- Network traffic is HTTPS by default and API/MCP/OAuth requests do not follow
+  HTTP redirects, so credentials and POST bodies cannot be forwarded to another
+  origin. Cleartext traffic is disabled globally in the manifest; plain HTTP is
+  permitted only for hosts explicitly enabled in an insecure profile/server.
+  Untrusted certificates are also opt-in per profile/server.
 - History lives only in the local Room DB; use **Clear all** to delete it.
 
 ## Known limits / next steps

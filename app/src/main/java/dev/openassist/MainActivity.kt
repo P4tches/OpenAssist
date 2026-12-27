@@ -676,7 +676,7 @@ private fun SetupScreen(initialPaneName: String? = null) {
             // Always return to the assistant view, even if Settings was opened
             // from a notification or another task without the assistant below.
             context.startActivity(
-                Intent(context, AssistActivity::class.java)
+                AssistActivity.internalIntent(context)
                     .putExtra(AssistActivity.EXTRA_RETURN_TO_MAIN, true)
             )
             (context as? ComponentActivity)?.finish()
@@ -1811,7 +1811,7 @@ private fun SetupScreen(initialPaneName: String? = null) {
                         TextButton(
                             onClick = {
                                 context.startActivity(
-                                    Intent(context, AssistActivity::class.java)
+                                    AssistActivity.internalIntent(context)
                                         .putExtra(AssistActivity.EXTRA_THREAD_ID, thread.id)
                                         .putExtra(
                                             AssistActivity.EXTRA_RETURN_TO_SETTINGS_PANE,

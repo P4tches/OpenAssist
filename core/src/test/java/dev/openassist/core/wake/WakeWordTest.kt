@@ -225,6 +225,16 @@ class WakeSessionPolicyTest {
         assertTrue(WakeSessionPolicy.shouldContinueConversation(now - 30_000, now, windowMs = 60_000))
         assertFalse(WakeSessionPolicy.shouldContinueConversation(now - 61_000, now, windowMs = 60_000))
     }
+
+    @Test
+    fun `remaining window time counts down to zero and ignores missing activity`() {
+        val now = 1_000_000L
+        assertEquals(null, WakeSessionPolicy.remainingMs(null, now, windowMs = 60_000))
+        assertEquals(60_000L, WakeSessionPolicy.remainingMs(now, now, windowMs = 60_000))
+        assertEquals(30_000L, WakeSessionPolicy.remainingMs(now - 30_000, now, windowMs = 60_000))
+        assertEquals(0L, WakeSessionPolicy.remainingMs(now - 61_000, now, windowMs = 60_000))
+        assertEquals(60_000L, WakeSessionPolicy.remainingMs(now + 1_000, now, windowMs = 60_000))
+    }
 }
 
 class WakePhrasesTest {

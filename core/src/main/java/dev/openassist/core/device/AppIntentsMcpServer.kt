@@ -35,6 +35,8 @@ import kotlinx.serialization.json.put
  */
 class AppIntentsMcpServer(context: Context) : McpInProcessServer {
     private val appContext = context.applicationContext
+    @Volatile private var cachedApps: List<Pair<String, String>>? = null
+    @Volatile private var cachedAppsAtMs = 0L
 
     override val id: String = "app_intents"
     override val name: String = "App Intents"
@@ -272,8 +274,11 @@ class AppIntentsMcpServer(context: Context) : McpInProcessServer {
 
     @Suppress("DEPRECATION")
     private fun launchableApps(): List<Pair<String, String>> {
+        val now = System.currentTimeMillis()
+        val cached = cachedApps
+        if (cached != null && now - cachedAppsAtMs in 0 until APP_CACHE_TTL_MS) return cached
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return runCatching {
+        val apps = runCatching {
             appContext.packageManager.queryIntentActivities(intent, 0)
                 .map { info ->
                     val label = info.loadLabel(appContext.packageManager)?.toString()
@@ -284,8 +289,17 @@ class AppIntentsMcpServer(context: Context) : McpInProcessServer {
                 .distinctBy { it.second }
                 .sortedBy { it.first.lowercase() }
         }.getOrDefault(emptyList())
+        if (apps.isNotEmpty()) {
+            cachedApps = apps
+            cachedAppsAtMs = now
+        }
+        return apps
     }
 
     private fun errorJson(message: String): String =
         buildJsonObject { put("error", message) }.toString()
+
+    companion object {
+        private const val APP_CACHE_TTL_MS = 30_000L
+    }
 }

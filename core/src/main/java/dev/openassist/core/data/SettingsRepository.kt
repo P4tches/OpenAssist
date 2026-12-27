@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -35,11 +36,12 @@ private val Context.openAssistDataStore: DataStore<Preferences> by preferencesDa
 
 class SettingsRepository(
     context: Context,
-    private val store: DataStore<Preferences> = context.applicationContext.openAssistDataStore
+    private val store: DataStore<Preferences> = context.applicationContext.openAssistDataStore,
+    private val secrets: SecretStore = SecretStore(context.applicationContext)
 ) {
     private val appContext = context.applicationContext
-    private val secrets = SecretStore(appContext)
     private val json = Json { ignoreUnknownKeys = true }
+    private val headersSerializer = MapSerializer(String.serializer(), String.serializer())
 
     private object Keys {
         val PROFILES = stringPreferencesKey("profiles_json")
@@ -95,7 +97,11 @@ class SettingsRepository(
     }
 
     val profiles: Flow<List<ProviderConfig>> = store.data.map { prefs ->
-        decodeProfiles(prefs[Keys.PROFILES])
+        decodeProfiles(prefs[Keys.PROFILES]).map { profile ->
+            profile.copy(
+                headers = loadHeaders(providerHeadersKey(profile.id), profile.headers)
+            )
+        }
     }
 
     val activeProfileId: Flow<String?> = store.data.map { it[Keys.ACTIVE_PROFILE] }
@@ -211,7 +217,11 @@ class SettingsRepository(
     }
 
     val mcpServers: Flow<List<McpServerConfig>> = store.data.map { prefs ->
-        decodeMcpServers(prefs[Keys.MCP_SERVERS])
+        decodeMcpServers(prefs[Keys.MCP_SERVERS]).map { server ->
+            server.copy(
+                headers = loadHeaders(mcpHeadersKey(server.id), server.headers)
+            )
+        }
     }
 
     val alarmsTimersMcpEnabled: Flow<Boolean> = store.data.map {
@@ -361,6 +371,7 @@ class SettingsRepository(
     }
 
     suspend fun saveProfile(profile: ProviderConfig, apiKey: String?) {
+        val normalizedHeaders = profile.headers.filterKeys { it.isNotBlank() }
         val cleaned = profile.copy(
             name = profile.name.trim(),
             baseUrl = profile.baseUrl.trim(),
@@ -370,33 +381,31 @@ class SettingsRepository(
             } else {
                 ProviderConfig.DEFAULT_SYSTEM_PROMPT
             },
-            headers = profile.headers.filterKeys { it.isNotBlank() }
+            headers = emptyMap()
         )
         val current = profiles.first()
         val updated = current.filterNot { it.id == cleaned.id } + cleaned
         store.edit { prefs ->
-            prefs[Keys.PROFILES] = json.encodeToString(
-                ListSerializer(ProviderConfig.serializer()), updated
-            )
+            prefs[Keys.PROFILES] = encodeProfilesForStorage(updated)
             if (prefs[Keys.ACTIVE_PROFILE].isNullOrBlank()) {
                 prefs[Keys.ACTIVE_PROFILE] = cleaned.id
             }
         }
+        saveHeaders(providerHeadersKey(cleaned.id), normalizedHeaders)
         if (apiKey != null) secrets.set(cleaned.id, apiKey)
     }
 
     suspend fun deleteProfile(profileId: String) {
         val updated = profiles.first().filterNot { it.id == profileId }
         store.edit { prefs ->
-            prefs[Keys.PROFILES] = json.encodeToString(
-                ListSerializer(ProviderConfig.serializer()), updated
-            )
+            prefs[Keys.PROFILES] = encodeProfilesForStorage(updated)
             if (prefs[Keys.ACTIVE_PROFILE] == profileId) {
                 if (updated.isEmpty()) prefs.remove(Keys.ACTIVE_PROFILE)
                 else prefs[Keys.ACTIVE_PROFILE] = updated.first().id
             }
         }
         secrets.delete(profileId)
+        secrets.delete(providerHeadersKey(profileId))
     }
 
     suspend fun setActiveProfile(profileId: String) {
@@ -576,29 +585,28 @@ class SettingsRepository(
     }
 
     suspend fun saveMcpServer(server: McpServerConfig) {
+        val normalizedHeaders = server.headers.filterKeys { it.isNotBlank() }
         val cleaned = server.copy(
             name = server.name.trim(),
             url = server.url.trim(),
             clientId = server.clientId.trim(),
             oauthScopes = server.oauthScopes.trim(),
             authorizationServer = server.authorizationServer.trim(),
-            headers = server.headers.filterKeys { it.isNotBlank() }
+            headers = emptyMap()
         )
         val updated = mcpServers.first().filterNot { it.id == cleaned.id } + cleaned
         store.edit { prefs ->
-            prefs[Keys.MCP_SERVERS] = json.encodeToString(
-                ListSerializer(McpServerConfig.serializer()), updated
-            )
+            prefs[Keys.MCP_SERVERS] = encodeMcpServersForStorage(updated)
         }
+        saveHeaders(mcpHeadersKey(cleaned.id), normalizedHeaders)
     }
 
     suspend fun deleteMcpServer(serverId: String) {
         val updated = mcpServers.first().filterNot { it.id == serverId }
         store.edit { prefs ->
-            prefs[Keys.MCP_SERVERS] = json.encodeToString(
-                ListSerializer(McpServerConfig.serializer()), updated
-            )
+            prefs[Keys.MCP_SERVERS] = encodeMcpServersForStorage(updated)
         }
+        secrets.delete(mcpHeadersKey(serverId))
     }
 
     suspend fun setAlarmsTimersMcpEnabled(enabled: Boolean) {
@@ -614,9 +622,7 @@ class SettingsRepository(
             if (server.id == serverId) server.copy(enabled = enabled) else server
         }
         store.edit { prefs ->
-            prefs[Keys.MCP_SERVERS] = json.encodeToString(
-                ListSerializer(McpServerConfig.serializer()), updated
-            )
+            prefs[Keys.MCP_SERVERS] = encodeMcpServersForStorage(updated)
         }
     }
 
@@ -629,9 +635,7 @@ class SettingsRepository(
             }
         }
         store.edit { prefs ->
-            prefs[Keys.MCP_SERVERS] = json.encodeToString(
-                ListSerializer(McpServerConfig.serializer()), updated
-            )
+            prefs[Keys.MCP_SERVERS] = encodeMcpServersForStorage(updated)
         }
     }
 
@@ -764,13 +768,69 @@ class SettingsRepository(
         }
         store.edit { prefs ->
             if (updated != current) {
-                prefs[Keys.PROFILES] = json.encodeToString(
-                    ListSerializer(ProviderConfig.serializer()), updated
-                )
+                prefs[Keys.PROFILES] = encodeProfilesForStorage(updated)
             }
             prefs[Keys.MAX_TOKENS_MIGRATED_4096] = true
         }
     }
+
+    /** Move legacy plaintext provider/MCP headers into the Android Keystore-backed store. */
+    suspend fun migrateLegacyHeaders() {
+        val prefs = store.data.first()
+        val rawProfiles = decodeProfiles(prefs[Keys.PROFILES])
+        val rawMcpServers = decodeMcpServers(prefs[Keys.MCP_SERVERS])
+        val legacyProfiles = rawProfiles.filter { it.headers.isNotEmpty() }
+        val legacyMcp = rawMcpServers.filter { it.headers.isNotEmpty() }
+        if (legacyProfiles.isEmpty() && legacyMcp.isEmpty()) return
+        for (profile in legacyProfiles) {
+            val key = providerHeadersKey(profile.id)
+            if (secrets.get(key) == null) saveHeaders(key, profile.headers)
+        }
+        for (server in legacyMcp) {
+            val key = mcpHeadersKey(server.id)
+            if (secrets.get(key) == null) saveHeaders(key, server.headers)
+        }
+        store.edit { prefs ->
+            if (legacyProfiles.isNotEmpty()) {
+                prefs[Keys.PROFILES] = encodeProfilesForStorage(rawProfiles)
+            }
+            if (legacyMcp.isNotEmpty()) {
+                prefs[Keys.MCP_SERVERS] = encodeMcpServersForStorage(rawMcpServers)
+            }
+        }
+    }
+
+    private fun providerHeadersKey(id: String) = "headers_provider_$id"
+    private fun mcpHeadersKey(id: String) = "headers_mcp_$id"
+
+    private fun loadHeaders(key: String, legacy: Map<String, String>): Map<String, String> {
+        val stored = secrets.get(key) ?: return legacy
+        return try {
+            json.decodeFromString(headersSerializer, stored)
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun saveHeaders(key: String, headers: Map<String, String>) {
+        if (headers.isEmpty()) {
+            secrets.delete(key)
+        } else {
+            secrets.set(key, json.encodeToString(headersSerializer, headers))
+        }
+    }
+
+    private fun encodeProfilesForStorage(profiles: List<ProviderConfig>): String =
+        json.encodeToString(
+            ListSerializer(ProviderConfig.serializer()),
+            profiles.map { it.copy(headers = emptyMap()) }
+        )
+
+    private fun encodeMcpServersForStorage(servers: List<McpServerConfig>): String =
+        json.encodeToString(
+            ListSerializer(McpServerConfig.serializer()),
+            servers.map { it.copy(headers = emptyMap()) }
+        )
 
     fun getApiKey(profileId: String): String = secrets.get(profileId).orEmpty()
 

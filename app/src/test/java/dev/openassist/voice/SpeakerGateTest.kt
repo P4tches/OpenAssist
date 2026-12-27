@@ -28,13 +28,25 @@ class SpeakerGateTest {
     }
 
     @Test
-    fun `missing or too short audio falls back to accepting`() {
+    fun `missing or too short audio fails closed when anchored`() {
         SpeakerGate.setAnchor(floatArrayOf(1f, 0f, 0f))
         assertTrue(SpeakerGate.isActive)
-        assertTrue(SpeakerGate.acceptsFloats(context, null))
-        assertTrue(SpeakerGate.acceptsFloats(context, FloatArray(0)))
-        assertTrue(SpeakerGate.acceptsPcm16(context, ShortArray(0)))
+        assertFalse(SpeakerGate.acceptsFloats(context, null))
+        assertFalse(SpeakerGate.acceptsFloats(context, FloatArray(0)))
+        assertFalse(SpeakerGate.acceptsPcm16(context, ShortArray(0)))
         SpeakerGate.clear()
         assertFalse(SpeakerGate.isActive)
+        assertFalse(SpeakerGate.isRequired)
+        assertTrue(SpeakerGate.acceptsPcm16(context, ShortArray(0)))
+    }
+
+    @Test
+    fun `required but unavailable anchor rejects speech`() {
+        SpeakerGate.setAnchor(null, required = true)
+        assertTrue(SpeakerGate.isRequired)
+        assertFalse(SpeakerGate.isActive)
+        assertFalse(SpeakerGate.acceptsFloats(context, floatArrayOf(1f)))
+        assertFalse(SpeakerGate.acceptsPcm16(context, ShortArray(0)))
+        SpeakerGate.clear()
     }
 }

@@ -381,7 +381,7 @@ fun ProfileEditorDialog(
                     )
                     ResetSettingButton(
                         "System prompt",
-                        "the default conversational voice prompt"
+                        "the default quick-assistant voice prompt"
                     ) { systemPrompt = ProviderConfig.DEFAULT_SYSTEM_PROMPT }
                 }
                 Row(

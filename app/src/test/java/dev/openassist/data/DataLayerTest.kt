@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import dev.openassist.core.data.ConversationRepository
+import dev.openassist.core.data.SecretCipher
+import dev.openassist.core.data.SecretStore
 import dev.openassist.core.data.SettingsRepository
 import dev.openassist.core.data.db.AppDatabase
 import dev.openassist.core.model.McpServerConfig
@@ -71,7 +73,13 @@ class DataLayerTest {
         val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
         val store = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
         try {
-            val settings = SettingsRepository(context, store)
+            val testCipher = object : SecretCipher {
+                override fun encrypt(plainText: String): String =
+                    java.util.Base64.getEncoder().encodeToString(plainText.toByteArray())
+                override fun decrypt(encoded: String): String =
+                    String(java.util.Base64.getDecoder().decode(encoded))
+            }
+            val settings = SettingsRepository(context, store, SecretStore(context, testCipher))
 
             assertFalse(settings.onboardingCompleted.first())
             assertFalse(settings.allowShell.first())
@@ -171,10 +179,19 @@ class DataLayerTest {
                     id = "srv",
                     name = "Demo",
                     url = "https://example.com/mcp",
-                    disabledTools = listOf("echo")
+                    disabledTools = listOf("echo"),
+                    headers = mapOf("X-Api-Key" to "mcp-header-secret")
                 )
             )
             assertEquals(listOf("echo"), settings.mcpServers.first().single().disabledTools)
+            assertEquals(
+                mapOf("X-Api-Key" to "mcp-header-secret"),
+                settings.mcpServers.first().single().headers
+            )
+            val storedMcpJson = settings.mcpServers.first().single()
+            assertEquals(mapOf("X-Api-Key" to "mcp-header-secret"), storedMcpJson.headers)
+            val rawDataStore = store.data.first().asMap().values.joinToString("\n") { it.toString() }
+            assertFalse(rawDataStore.contains("mcp-header-secret"))
             settings.setMcpServerDisabledTools("srv", listOf(" beta ", "alpha", "beta"))
             assertEquals(
                 listOf("alpha", "beta"),
@@ -189,11 +206,18 @@ class DataLayerTest {
                 id = "profile-test",
                 name = "Local",
                 baseUrl = "https://example.com/v1",
-                model = "model"
+                model = "model",
+                headers = mapOf("X-Provider-Key" to "provider-header-secret")
             )
             settings.saveProfile(profile, null)
             assertEquals("profile-test", settings.activeProfileId.first())
             assertEquals("Local", settings.profiles.first().single().displayName)
+            assertEquals(
+                mapOf("X-Provider-Key" to "provider-header-secret"),
+                settings.profiles.first().single().headers
+            )
+            val rawProfileStore = store.data.first().asMap().values.joinToString("\n") { it.toString() }
+            assertFalse(rawProfileStore.contains("provider-header-secret"))
             settings.deleteProfile("profile-test")
             assertTrue(settings.profiles.first().isEmpty())
             assertNull(settings.activeProfileId.first())

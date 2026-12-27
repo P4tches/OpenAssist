@@ -23,16 +23,18 @@ object SpeakerGatePolicy {
     }
 
     /**
-     * Accepts by default when either side is unavailable, so a missing model or
-     * too-short audio never blocks normal assistant use.
+     * Fails closed once a speaker gate anchor is active: missing/too-short audio
+     * or a failed embedding must not bypass verification. A null anchor means
+     * the speaker gate is not in use and speech is accepted normally.
      */
     fun shouldAccept(
         anchor: FloatArray?,
         candidate: FloatArray?,
         threshold: Float = SIMILARITY_THRESHOLD
     ): Boolean {
-        if (anchor == null || candidate == null) return true
-        if (anchor.isEmpty() || candidate.isEmpty() || anchor.size != candidate.size) return true
+        if (anchor == null) return true
+        if (candidate == null || anchor.isEmpty() || candidate.isEmpty()) return false
+        if (anchor.size != candidate.size) return false
         return cosineSimilarity(anchor, candidate) >= threshold
     }
 }

@@ -3,8 +3,8 @@ package dev.openassist.core.device
 import dev.openassist.core.mcp.McpInProcessServer
 import dev.openassist.core.mcp.McpTool
 import java.io.ByteArrayOutputStream
-import java.io.IOException
 import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -15,6 +15,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
@@ -38,13 +39,12 @@ class WebSearchMcpServer(
     private val client: OkHttpClient = if (allowLocalNetwork) {
         client
     } else {
-        client.newBuilder().addNetworkInterceptor { chain ->
-            val host = chain.request().url.host
-            if (isBlockedHost(host)) {
-                throw IOException("Refusing to fetch local or private-network host: $host")
-            }
-            chain.proceed(chain.request())
-        }.build()
+        // Validate the exact addresses OkHttp will connect to. Checking with a
+        // separate InetAddress lookup in an interceptor was vulnerable to DNS
+        // rebinding and failed open when resolution threw.
+        client.newBuilder()
+            .dns(PublicOnlyDns)
+            .build()
     }
 
     override val id: String = "web_search"
@@ -346,27 +346,28 @@ class WebSearchMcpServer(
     private fun errorJson(message: String): String =
         buildJsonObject { put("error", message) }.toString()
 
-    private fun isBlockedHost(host: String): Boolean {
-        val normalized = host.trim().lowercase().trimEnd('.')
-        if (normalized.isEmpty()) return true
-        if (normalized == "localhost" || normalized.endsWith(".localhost")) return true
-        val addresses = try {
-            InetAddress.getAllByName(normalized)
-        } catch (_: Exception) {
-            return false
-        }
-        return addresses.any { address ->
-            address.isAnyLocalAddress ||
-                address.isLoopbackAddress ||
-                address.isLinkLocalAddress ||
-                address.isSiteLocalAddress ||
-                address.isMulticastAddress ||
-                isUniqueLocalIpv6(address.address)
+    private object PublicOnlyDns : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val normalized = hostname.trim().lowercase().trimEnd('.')
+            if (normalized.isEmpty() ||
+                normalized == "localhost" ||
+                normalized.endsWith(".localhost")
+            ) {
+                throw UnknownHostException("Refusing to fetch local or private-network host: $hostname")
+            }
+            val addresses = try {
+                Dns.SYSTEM.lookup(hostname)
+            } catch (e: UnknownHostException) {
+                throw e
+            } catch (e: Exception) {
+                throw UnknownHostException("Could not resolve $hostname: ${e.message}")
+            }
+            if (addresses.isEmpty() || addresses.any { WebSearchMcpServer.isBlockedAddress(it) }) {
+                throw UnknownHostException("Refusing to fetch local or private-network host: $hostname")
+            }
+            return addresses
         }
     }
-
-    private fun isUniqueLocalIpv6(bytes: ByteArray): Boolean =
-        bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC
 
     private data class SearchResult(
         val title: String,
@@ -395,5 +396,45 @@ class WebSearchMcpServer(
         private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 16; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        internal fun isBlockedAddress(address: InetAddress): Boolean {
+            if (address.isAnyLocalAddress ||
+                address.isLoopbackAddress ||
+                address.isLinkLocalAddress ||
+                address.isSiteLocalAddress ||
+                address.isMulticastAddress
+            ) return true
+            val bytes = address.address
+            if (bytes.size == 4) return isBlockedIpv4(bytes)
+            if (bytes.size == 16) {
+                if (isUniqueLocalIpv6(bytes)) return true
+                // IPv4-mapped IPv6 address: ::ffff:a.b.c.d
+                if (bytes.sliceArray(0 until 10).all { it == 0.toByte() } &&
+                    bytes[10] == 0xFF.toByte() && bytes[11] == 0xFF.toByte()
+                ) {
+                    return isBlockedIpv4(bytes.sliceArray(12 until 16))
+                }
+            }
+            return false
+        }
+
+        private fun isBlockedIpv4(b: ByteArray): Boolean {
+            val first = b[0].toInt() and 0xFF
+            val second = b[1].toInt() and 0xFF
+            val third = b[2].toInt() and 0xFF
+            return first == 0 ||                          // 0.0.0.0/8
+                first == 10 ||                             // 10.0.0.0/8
+                first == 100 && second in 64..127 ||       // 100.64.0.0/10 CGNAT
+                first == 127 ||                            // 127.0.0.0/8
+                first == 169 && second == 254 ||           // 169.254.0.0/16
+                first == 172 && second in 16..31 ||        // 172.16.0.0/12
+                first == 192 && second == 0 && third == 0 || // 192.0.0.0/24
+                first == 192 && second == 168 ||           // 192.168.0.0/16
+                first == 198 && second in 18..19 ||        // 198.18.0.0/15
+                first >= 224                               // multicast + reserved + broadcast
+        }
+
+        private fun isUniqueLocalIpv6(bytes: ByteArray): Boolean =
+            bytes.size == 16 && (bytes[0].toInt() and 0xFE) == 0xFC
     }
 }

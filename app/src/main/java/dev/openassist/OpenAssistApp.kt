@@ -15,6 +15,7 @@ class OpenAssistApp : Application() {
     override fun onCreate() {
         super.onCreate()
         appScope.launch {
+            repo.settings.migrateLegacyHeaders()
             repo.settings.migrateLegacyMaxTokens()
             repo.settings.migrateTtsDefaults()
         }

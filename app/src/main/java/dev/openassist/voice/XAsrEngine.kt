@@ -56,7 +56,7 @@ object XAsrEngine {
                         ),
                         rule2 = EndpointRule(
                             mustContainNonSilence = true,
-                            minTrailingSilence = 0.8f,
+                            minTrailingSilence = 0.6f,
                             minUtteranceLength = 0f
                         ),
                         rule3 = EndpointRule(

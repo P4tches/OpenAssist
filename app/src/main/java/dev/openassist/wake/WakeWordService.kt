@@ -341,10 +341,10 @@ class WakeWordService : Service() {
             return
         }
         val stream = spotter.createStream()
-        // Warm the X-ASR model while idle so the first wake word can start
-        // recognizing immediately instead of paying the load cost mid-utterance.
+        // Warm the X-ASR model as soon as the wake engine is up so the first
+        // wake word can start recognizing immediately instead of paying the load
+        // cost mid-utterance.
         scope.launch {
-            delay(2_000)
             runCatching {
                 val id = repo.settings.speechModelId.first()
                 val spec = XAsrModels.resolveForUse(applicationContext, id)
@@ -556,8 +556,7 @@ class WakeWordService : Service() {
                 WakeWordRuntime.conversationActive = false
             }
         }
-        val intent = Intent(this, AssistActivity::class.java)
-            .setAction(AssistActivity.ACTION_WAKE_WORD)
+        val intent = AssistActivity.internalWakeIntent(this)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val keyguard = getSystemService(KeyguardManager::class.java)
         val power = getSystemService(PowerManager::class.java)

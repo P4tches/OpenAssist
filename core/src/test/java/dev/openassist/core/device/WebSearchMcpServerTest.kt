@@ -14,6 +14,7 @@ import kotlinx.serialization.json.put
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -159,6 +160,31 @@ class WebSearchMcpServerTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun `blocks loopback private and special-use addresses`() {
+        val blocked = listOf(
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "198.18.0.1",
+            "224.0.0.1",
+            "::1",
+            "fc00::1",
+            "fe80::1",
+            "::ffff:127.0.0.1"
+        )
+        for (raw in blocked) {
+            assertTrue(
+                "Expected $raw to be blocked",
+                WebSearchMcpServer.isBlockedAddress(java.net.InetAddress.getByName(raw))
+            )
+        }
+        assertFalse(WebSearchMcpServer.isBlockedAddress(java.net.InetAddress.getByName("93.184.216.34")))
     }
 
     @Test

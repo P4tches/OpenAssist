@@ -65,6 +65,113 @@ class McpClientTest {
     }
 
     @Test
+    fun `listTools caches results until invalidated`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setHeader("Mcp-Session-Id", "sess-cache")
+                    .setBody(
+                        """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"""
+                    )
+            )
+            server.enqueue(MockResponse().setResponseCode(202))
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"weather","description":"Get weather","inputSchema":{"type":"object"}}]}}"""
+                    )
+            )
+            val config = McpServerConfig(
+                name = "Cached",
+                url = server.url("/mcp").toString(),
+                allowInsecureTls = true
+            )
+            val client = McpClient()
+
+            val first = client.listTools(config)
+            assertEquals(listOf("weather"), first.map { it.name })
+            val requestsAfterFirst = server.requestCount
+
+            val second = client.listTools(config)
+            assertEquals(first, second)
+            assertEquals(requestsAfterFirst, server.requestCount)
+
+            client.invalidateToolCache(config.id)
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        """{"jsonrpc":"2.0","id":3,"result":{"tools":[{"name":"time","description":"Get time","inputSchema":{"type":"object"}}]}}"""
+                    )
+            )
+            val refreshed = client.listTools(config)
+            assertEquals(listOf("time"), refreshed.map { it.name })
+            assertEquals(requestsAfterFirst + 1, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `listTools serves stale cache when refresh fails`() = runBlocking {
+        val server = MockWebServer()
+        server.start()
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setHeader("Mcp-Session-Id", "sess-stale")
+                    .setBody(
+                        """{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"""
+                    )
+            )
+            server.enqueue(MockResponse().setResponseCode(202))
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(
+                        """{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"weather","description":"Get weather","inputSchema":{"type":"object"}}]}}"""
+                    )
+            )
+            var now = 1_000L
+            val client = McpClient(toolCacheTtlMs = 100L, nowMs = { now })
+            val config = McpServerConfig(
+                name = "Stale",
+                url = server.url("/mcp").toString(),
+                allowInsecureTls = true
+            )
+
+            val first = client.listTools(config)
+            assertEquals(listOf("weather"), first.map { it.name })
+
+            now += 10_000L
+            server.enqueue(MockResponse().setResponseCode(500).setBody("boom"))
+            val stale = client.listTools(config)
+            assertEquals(first, stale)
+
+            server.enqueue(MockResponse().setResponseCode(500).setBody("boom"))
+            var failed = false
+            try {
+                client.listTools(config, forceRefresh = true)
+            } catch (_: Exception) {
+                failed = true
+            }
+            assertTrue(failed)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
     fun `calls a tool over an SSE response stream`() = runBlocking {
         val server = MockWebServer()
         server.start()

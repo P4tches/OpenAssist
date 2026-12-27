@@ -26,19 +26,11 @@ import dev.openassist.core.model.ChatMessage
 import dev.openassist.core.model.McpServerConfig
 import dev.openassist.core.model.ProviderConfig
 import dev.openassist.core.provider.ProviderClient
-import dev.openassist.core.provider.StreamEvent
 import dev.openassist.core.shell.ShellExecutor
 import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 class OpenAssistRepository(context: Context) {
@@ -67,23 +59,23 @@ class OpenAssistRepository(context: Context) {
     val locationMcp = LocationMcpServer(appContext)
     val appIntentsMcp = AppIntentsMcpServer(appContext)
     val webSearchMcp = WebSearchMcpServer()
-    val mcp = McpClient(
-        credentials = mcpCredentials,
-        handlers = McpClientHandlers(
-            roots = {
-                listOf(
-                    buildJsonObject {
-                        put("uri", appContext.filesDir.toURI().toString())
-                        put("name", "OpenAssist files")
-                    }
-                )
-            },
-            sample = { params -> sampleWithActiveProvider(params) },
-            elicit = { buildJsonObject { put("action", "decline") } },
-            onLog = { _, _, _ -> },
-            onListChanged = { }
+    val mcp: McpClient by lazy {
+        McpClient(
+            credentials = mcpCredentials,
+            handlers = McpClientHandlers(
+                // Do not expose the app sandbox path to remote MCP servers.
+                roots = { emptyList() },
+                // Sampling is disabled: a remote server must not be able to make
+                // provider calls with the user's API key without consent.
+                sample = { null },
+                elicit = { buildJsonObject { put("action", "decline") } },
+                onLog = { _, _, _ -> },
+                onListChanged = { serverId, kind ->
+                    if (kind == "tools") mcp.invalidateToolCache(serverId)
+                }
+            )
         )
-    )
+    }
     val chatEngine = ChatEngine(
         providers = providers,
         shell = shellExecutor,
@@ -180,7 +172,10 @@ class OpenAssistRepository(context: Context) {
 
     suspend fun listWebSearchMcpTools(): List<McpTool> = webSearchMcp.listTools()
 
-    suspend fun listMcpTools(config: McpServerConfig): List<McpTool> = mcp.listTools(config)
+    suspend fun listMcpTools(
+        config: McpServerConfig,
+        forceRefresh: Boolean = false
+    ): List<McpTool> = mcp.listTools(config, forceRefresh)
 
     suspend fun listMcpResources(config: McpServerConfig): List<McpResource> =
         mcp.listResources(config)
@@ -237,48 +232,4 @@ class OpenAssistRepository(context: Context) {
         else "Connected — ${models.size} model(s): ${models.take(4).joinToString(", ")}"
     }
 
-    private suspend fun sampleWithActiveProvider(params: JsonObject): JsonObject {
-        val profile = activeProfile()
-            ?: throw IllegalStateException("No active provider profile configured for MCP sampling")
-        val systemPrompt = params["systemPrompt"]?.jsonPrimitive?.contentOrNull
-            ?.takeIf { it.isNotBlank() } ?: profile.systemPrompt
-        val maxTokens = params["maxTokens"]?.jsonPrimitive?.intOrNull
-            ?.coerceAtLeast(1) ?: profile.maxTokens
-        val temperature = params["temperature"]?.jsonPrimitive?.contentOrNull
-            ?.toDoubleOrNull()?.coerceIn(0.0, 2.0) ?: profile.temperature
-        val requestConfig = profile.copy(
-            systemPrompt = systemPrompt,
-            maxTokens = maxTokens,
-            temperature = temperature,
-            stream = false
-        )
-        val messages = (params["messages"] as? JsonArray)?.mapNotNull { element ->
-            val obj = element as? JsonObject ?: return@mapNotNull null
-            val role = obj["role"]?.jsonPrimitive?.contentOrNull ?: "user"
-            ChatMessage(role = role, content = extractMcpText(obj["content"]))
-        }.orEmpty()
-        val text = StringBuilder()
-        providers.streamTurn(requestConfig, apiKey(profile.id), messages, emptyList()).collect { event ->
-            if (event is StreamEvent.Text) text.append(event.delta)
-        }
-        return buildJsonObject {
-            put("role", "assistant")
-            put("content", buildJsonObject {
-                put("type", "text")
-                put("text", text.toString())
-            })
-            put("model", profile.model)
-            put("stopReason", "endTurn")
-        }
-    }
-
-    private fun extractMcpText(element: JsonElement?): String = when (element) {
-        is JsonObject -> when (element["type"]?.jsonPrimitive?.contentOrNull) {
-            "text" -> element["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            else -> element.toString()
-        }
-        is JsonArray -> element.joinToString("\n") { extractMcpText(it) }
-        is JsonPrimitive -> element.contentOrNull.orEmpty()
-        else -> ""
-    }
 }

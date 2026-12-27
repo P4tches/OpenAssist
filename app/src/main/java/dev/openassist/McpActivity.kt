@@ -1120,7 +1120,7 @@ private fun McpServerToolsDialog(
         loading = true
         error = null
         try {
-            tools = repo.listMcpTools(server)
+            tools = repo.listMcpTools(server, forceRefresh = reloadKey > 0)
         } catch (e: Exception) {
             error = e.message ?: "Could not fetch tools"
             tools = emptyList()
