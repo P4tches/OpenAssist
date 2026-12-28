@@ -20,6 +20,18 @@ android {
         versionName = "0.1.0"
     }
 
+    val releaseKeystore = System.getenv("OPENASSIST_KEYSTORE")
+    signingConfigs {
+        if (releaseKeystore != null) {
+            create("release") {
+                storeFile = file(releaseKeystore)
+                storePassword = System.getenv("OPENASSIST_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("OPENASSIST_KEY_ALIAS")
+                keyPassword = System.getenv("OPENASSIST_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -27,6 +39,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
     compileOptions {
