@@ -278,16 +278,18 @@ class WakeWordService : Service() {
             return
         }
         val words = repo.settings.wakeWords.first()
-        val phrases = words
-            .map { it.phrase.trim() }
-            .filter { it.isNotBlank() }
-            .distinct()
-        if (phrases.isEmpty()) {
+        val phraseSpecs = words
+            .mapNotNull { word ->
+                val phrase = word.phrase.trim()
+                if (phrase.isBlank()) null else phrase to word.threshold
+            }
+            .distinctBy { it.first }
+        if (phraseSpecs.isEmpty()) {
             stopSelf()
             return
         }
         val sensitivity = repo.settings.wakeWordSensitivity.first()
-        val phraseLabel = phrases.joinToString(" / ")
+        val phraseLabel = phraseSpecs.joinToString(" / ") { it.first }
         updateNotification(phraseLabel)
 
         val modelDir = try {
@@ -298,10 +300,15 @@ class WakeWordService : Service() {
             return
         }
         val tokenizer = KwsTokenizer(File(modelDir, KwsModelStore.TOKENS))
-        val encodedKeywords = phrases.mapNotNull { phrase ->
+        val encodedKeywords = phraseSpecs.mapNotNull { (phrase, calibratedThreshold) ->
+            val threshold = WakeWordTuning.effectiveThreshold(calibratedThreshold, sensitivity)
             tokenizer.encode(phrase)?.also { encoded ->
-                android.util.Log.i("WakeWordService", "KWS keyword: $phrase -> $encoded")
-            }
+                val source = if (calibratedThreshold != null) "calibrated" else "default"
+                android.util.Log.i(
+                    "WakeWordService",
+                    "KWS keyword: $phrase -> $encoded #$threshold ($source)"
+                )
+            }?.let { encoded -> WakeWordTuning.keywordLine(encoded, threshold) }
         }
         if (encodedKeywords.isEmpty()) {
             android.util.Log.e("WakeWordService", "No wake phrases could be encoded for KWS")
@@ -309,10 +316,10 @@ class WakeWordService : Service() {
             return
         }
         val keywordsFile = KwsModelStore.writeKeywords(applicationContext, encodedKeywords)
-        val threshold = thresholdForSensitivity(sensitivity)
+        val threshold = WakeWordTuning.thresholdForSensitivity(sensitivity)
         android.util.Log.i(
             "WakeWordService",
-            "KWS sensitivity=$sensitivity threshold=$threshold score=${WakeWordTuning.KEYWORDS_SCORE} phrases=$phraseLabel"
+            "KWS sensitivity=$sensitivity defaultThreshold=$threshold score=${WakeWordTuning.KEYWORDS_SCORE} phrases=$phraseLabel"
         )
         val spotter = try {
             KeywordSpotter(
@@ -464,9 +471,6 @@ class WakeWordService : Service() {
             WakeAudioHandoff.producerFinished()
         }
     }
-
-    private fun thresholdForSensitivity(sensitivity: Float): Float =
-        WakeWordTuning.thresholdForSensitivity(sensitivity)
 
     private suspend fun captureWakeHandoff(recorder: WakeRecorder?) {
         if (recorder == null) return

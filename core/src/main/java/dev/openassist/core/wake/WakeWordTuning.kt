@@ -1,5 +1,6 @@
 package dev.openassist.core.wake
 
+import java.util.Locale
 import kotlin.math.abs
 
 /** Shared KWS threshold/margin policy for live listening and voice calibration. */
@@ -30,6 +31,21 @@ object WakeWordTuning {
         val span = MAX_THRESHOLD - MIN_THRESHOLD
         return ((MAX_THRESHOLD - threshold.coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)) / span)
             .coerceIn(0f, 1f)
+    }
+
+    /** Threshold to use for a phrase: its calibrated value, or the global fallback. */
+    fun effectiveThreshold(calibratedThreshold: Float?, globalSensitivity: Float): Float =
+        (calibratedThreshold ?: thresholdForSensitivity(globalSensitivity))
+            .coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)
+
+    /**
+     * Formats a keywords-file line for sherpa-onnx, whose encoder accepts a
+     * trailing `#threshold` token to override `keywordsThreshold` per keyword.
+     */
+    fun keywordLine(encodedTokens: String, threshold: Float): String {
+        val clamped = threshold.coerceIn(MIN_THRESHOLD, MAX_THRESHOLD)
+        val formatted = String.format(Locale.US, "%.4f", clamped)
+        return "$encodedTokens #$formatted"
     }
 
     /** Snaps a derived threshold back to the nearest tested threshold key. */

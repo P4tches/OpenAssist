@@ -165,14 +165,17 @@ class WebSearchMcpServerTest {
     @Test
     fun `blocks loopback private and special-use addresses`() {
         val blocked = listOf(
+            "0.0.0.0",
             "127.0.0.1",
             "10.1.2.3",
             "172.16.0.1",
+            "192.0.0.1",
             "192.168.1.1",
             "169.254.169.254",
             "100.64.0.1",
             "198.18.0.1",
             "224.0.0.1",
+            "255.255.255.255",
             "::1",
             "fc00::1",
             "fe80::1",

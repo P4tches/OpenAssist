@@ -85,6 +85,7 @@ import dev.openassist.core.voice.AudioDeviceChoice
 import dev.openassist.core.voice.AudioDevices
 import dev.openassist.core.wake.WakeWordDetector
 import dev.openassist.core.wake.WakeWordRecorder
+import dev.openassist.core.wake.WakeWordTuning
 import dev.openassist.voice.AckChime
 import dev.openassist.voice.DebugAudioStore
 import dev.openassist.voice.OnDeviceTtsRuntime
@@ -381,7 +382,7 @@ private fun SetupScreen(initialPaneName: String? = null) {
     var showVoicePicker by remember { mutableStateOf(false) }
     var showInputPicker by remember { mutableStateOf(false) }
     var showOutputPicker by remember { mutableStateOf(false) }
-    var showWakeCalibration by remember { mutableStateOf(false) }
+    var calibrationWordId by remember { mutableStateOf<String?>(null) }
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val previewTts = remember { TtsSpeaker(context) }
     val previewChime = remember { AckChime(context) }
@@ -1585,6 +1586,17 @@ private fun SetupScreen(initialPaneName: String? = null) {
                                         WakeWordService.sync(context, repo)
                                     }
                                 },
+                                onCalibrate = {
+                                    WakeWordService.stop(context)
+                                    calibrationWordId = word.id
+                                },
+                                onResetCalibration = {
+                                    scope.launch {
+                                        repo.settings.setWakeWordThreshold(word.id, null)
+                                        WakeWordService.sync(context, repo)
+                                        statusMessage = "Calibration reset for \"${word.phrase}\""
+                                    }
+                                },
                                 onDelete = {
                                     scope.launch {
                                         repo.settings.deleteWakeWord(word.id)
@@ -1607,7 +1619,7 @@ private fun SetupScreen(initialPaneName: String? = null) {
                                 value = newWakePhraseDraft,
                                 onValueChange = { newWakePhraseDraft = it },
                                 label = { Text("Add wake phrase") },
-                                placeholder = { Text("e.g. OK Assistant") },
+                                placeholder = { Text("e.g. Okay Assistant") },
                                 modifier = Modifier.weight(1f),
                                 singleLine = true
                             )
@@ -1639,9 +1651,9 @@ private fun SetupScreen(initialPaneName: String? = null) {
                             )
                             ResetSettingButton("Wake phrases", "default") {
                                 scope.launch {
-                                    repo.settings.clearWakeWords()
-                                    repo.settings.setWakeWordEnabled(false)
-                                    WakeWordService.stop(context)
+                                    repo.settings.resetWakeWords()
+                                    WakeWordService.sync(context, repo)
+                                    statusMessage = "Wake phrases reset to defaults"
                                 }
                             }
                         }
@@ -1651,7 +1663,7 @@ private fun SetupScreen(initialPaneName: String? = null) {
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    "Wake sensitivity: ${(sensitivityDraft * 100).toInt()}%",
+                                    "Default wake sensitivity: ${(sensitivityDraft * 100).toInt()}%",
                                     modifier = Modifier.weight(1f),
                                     style = MaterialTheme.typography.bodySmall
                                 )
@@ -1674,13 +1686,11 @@ private fun SetupScreen(initialPaneName: String? = null) {
                                 },
                                 valueRange = 0f..1f
                             )
-                            OutlinedButton(
-                                onClick = {
-                                    WakeWordService.stop(context)
-                                    showWakeCalibration = true
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Text("Calibrate sensitivity by voice") }
+                            Text(
+                                "Calibrate each phrase from its row. The default sensitivity is used for phrases without calibration.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Text(
                             "Conversation behavior",
@@ -2276,25 +2286,24 @@ private fun SetupScreen(initialPaneName: String? = null) {
         )
     }
 
-    if (showWakeCalibration) {
-        val phrase = wakeWords.firstOrNull { it.phrase.isNotBlank() }?.phrase?.trim()
-            ?: "Hey Assistant"
+    val calibrationWord = wakeWords.firstOrNull { it.id == calibrationWordId }
+    if (calibrationWord != null) {
+        val phrase = calibrationWord.phrase.trim().ifBlank { "Hey Assistant" }
         WakeWordCalibrationDialog(
             phrase = phrase,
             inputDeviceKey = audioInputDevice,
             onDismiss = {
-                showWakeCalibration = false
+                calibrationWordId = null
                 scope.launch { WakeWordService.sync(context, repo) }
             },
-            onApply = { sensitivity, result ->
-                sensitivityDraft = sensitivity
+            onApply = { _, result ->
                 scope.launch {
-                    repo.settings.setWakeWordSensitivity(sensitivity)
+                    repo.settings.setWakeWordThreshold(calibrationWord.id, result.threshold)
                     WakeWordService.sync(context, repo)
                     statusMessage =
-                        "Wake sensitivity set to ${(sensitivity * 100).roundToInt()}% " +
+                        "Calibrated \"$phrase\" at ${(result.sensitivity * 100).roundToInt()}% " +
                         "(${result.detections}/${result.attempts} detected)"
-                    showWakeCalibration = false
+                    calibrationWordId = null
                 }
             }
         )
@@ -2305,6 +2314,8 @@ private fun SetupScreen(initialPaneName: String? = null) {
 private fun WakeWordSettingsRow(
     word: WakeWordConfig,
     onPhraseCommit: (String) -> Unit,
+    onCalibrate: () -> Unit,
+    onResetCalibration: () -> Unit,
     onDelete: () -> Unit
 ) {
     var phrase by remember(word.id) { mutableStateOf(word.phrase) }
@@ -2336,6 +2347,30 @@ private fun WakeWordSettingsRow(
             )
             IconButton(onClick = onDelete) {
                 Icon(Icons.Default.Delete, contentDescription = "Delete wake phrase")
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                word.threshold?.let { threshold ->
+                    "Calibrated: ${(WakeWordTuning.sensitivityForThreshold(threshold) * 100).roundToInt()}%"
+                } ?: "Using default sensitivity",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (word.threshold != null) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            if (word.threshold != null) {
+                TextButton(onClick = onResetCalibration) { Text("Reset") }
+            }
+            OutlinedButton(onClick = onCalibrate) {
+                Text(if (word.threshold == null) "Calibrate" else "Recalibrate")
             }
         }
     }

@@ -3,6 +3,7 @@ package dev.openassist.core.provider
 import dev.openassist.core.model.ChatMessage
 import dev.openassist.core.model.ProviderConfig
 import dev.openassist.core.model.ProviderType
+import dev.openassist.core.model.ThinkingLevel
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -133,6 +134,29 @@ class ProviderClientTest {
         assertTrue(body.contains("\"stream\":true"))
         assertTrue(body.contains("\"content\":\"hi\""))
         assertTrue(body.contains("Be brief"))
+        assertTrue(!body.contains("reasoning_effort"))
+    }
+
+    @Test
+    fun `sends openai reasoning effort when thinking is enabled`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("data: [DONE]\n\n")
+        )
+        val config = ProviderConfig(
+            name = "test",
+            baseUrl = server.url("/v1").toString(),
+            model = "reasoning-model",
+            temperature = 0.3,
+            thinkingLevel = ThinkingLevel.HIGH,
+            allowInsecureTls = true
+        )
+        client.streamChat(config, "k", listOf(ChatMessage("user", "think"))).toList()
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"reasoning_effort\":\"high\""))
+        assertTrue(body.contains("\"temperature\":1.0"))
     }
 
     @Test
@@ -168,6 +192,33 @@ class ProviderClientTest {
         val body = recorded.body.readUtf8()
         assertTrue(body.contains("\"max_tokens\":4096"))
         assertTrue(body.contains("\"stream\":true"))
+        assertTrue(!body.contains("\"thinking\""))
+    }
+
+    @Test
+    fun `sends anthropic thinking budget when thinking is enabled`() = runBlocking {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream")
+                .setBody("event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+        )
+        val config = ProviderConfig(
+            name = "claude",
+            type = ProviderType.ANTHROPIC,
+            baseUrl = server.url("/").toString(),
+            model = "claude-test",
+            temperature = 0.2,
+            maxTokens = 1024,
+            thinkingLevel = ThinkingLevel.MEDIUM,
+            allowInsecureTls = true
+        )
+        client.streamChat(config, "key", listOf(ChatMessage("user", "think"))).toList()
+        val body = server.takeRequest().body.readUtf8()
+        assertTrue(body.contains("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":4096}"))
+        assertTrue(body.contains("\"max_tokens\":5120"))
+        assertTrue(body.contains("\"temperature\":1.0"))
+        assertTrue(!body.contains("reasoning_effort"))
     }
 
     @Test

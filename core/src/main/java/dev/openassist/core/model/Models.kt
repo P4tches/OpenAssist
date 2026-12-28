@@ -10,6 +10,25 @@ enum class ProviderType(val label: String) {
 }
 
 @Serializable
+enum class ThinkingLevel(val label: String, val apiValue: String = "") {
+    OFF("Off"),
+    LOW("Low", "low"),
+    MEDIUM("Medium", "medium"),
+    HIGH("High", "high");
+
+    val enabled: Boolean get() = this != OFF
+
+    /** Anthropic extended-thinking budget in tokens, or null when disabled. */
+    val anthropicBudgetTokens: Int?
+        get() = when (this) {
+            OFF -> null
+            LOW -> 1024
+            MEDIUM -> 4096
+            HIGH -> 8192
+        }
+}
+
+@Serializable
 data class ProviderConfig(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "",
@@ -20,6 +39,7 @@ data class ProviderConfig(
     val systemPromptCustom: Boolean = false,
     val temperature: Double = 0.7,
     val maxTokens: Int = 4096,
+    val thinkingLevel: ThinkingLevel = ThinkingLevel.OFF,
     val headers: Map<String, String> = emptyMap(),
     val extraBody: String = "{}",
     val stream: Boolean = true,
@@ -63,7 +83,9 @@ data class McpServerConfig(
 data class WakeWordConfig(
     val id: String = UUID.randomUUID().toString(),
     val phrase: String = "Hey Assistant",
-    val template: String = ""
+    val template: String = "",
+    /** Per-phrase KWS threshold from calibration; null uses the global sensitivity. */
+    val threshold: Float? = null
 ) {
     val displayName: String get() = phrase.ifBlank { "Wake word" }
 }

@@ -218,6 +218,7 @@ class TimerAlertService : Service() {
         }
     }
 
+    @Suppress("MissingPermission")
     private fun startVibration() {
         val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             getSystemService(VibratorManager::class.java)?.defaultVibrator
@@ -249,6 +250,7 @@ class TimerAlertService : Service() {
         }
     }
 
+    @Suppress("MissingPermission")
     private fun stopAlert() {
         alertActive = false
         activeAlertId = null
@@ -281,6 +283,7 @@ class TimerAlertService : Service() {
         player = null
     }
 
+    @Suppress("MissingPermission")
     override fun onDestroy() {
         activeAlertId = null
         activeAlertTitle = ""

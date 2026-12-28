@@ -16,4 +16,16 @@ object HomeDisplayPolicy {
 
     fun shouldScheduleDim(active: Boolean, interactionNonce: Int): Boolean =
         !active && interactionNonce > 0
+
+    /**
+     * Rough speaking duration estimate for the Home Display follow-along scroll.
+     * Uses an average conversational reading pace plus a little time for
+     * sentence punctuation and startup latency.
+     */
+    fun estimateSpeechDurationMs(text: String): Long {
+        if (text.isBlank()) return 0L
+        val words = text.trim().split(Regex("\\s+")).size
+        val sentencePauses = text.count { it in ".!?;:—" }
+        return (1_500L + words * 340L + sentencePauses * 180L).coerceAtLeast(2_000L)
+    }
 }

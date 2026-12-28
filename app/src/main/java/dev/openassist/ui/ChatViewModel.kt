@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.openassist.OpenAssistApp
+import dev.openassist.core.engine.sanitizeChatHistory
 import dev.openassist.core.model.ProviderConfig
 import dev.openassist.core.provider.ProviderException
 import dev.openassist.core.voice.NoFollowUpStreamFilter
@@ -194,6 +195,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val generation = ++requestGeneration
         job = viewModelScope.launch {
             streaming = true
+            var userMessageId: Long? = null
             var assistantId: Long? = null
             var activeThreadId: String? = null
             var wasCanceled = false
@@ -212,12 +214,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 activeThreadId = currentThreadId
                 repo.conversations.renameThreadIfNeeded(currentThreadId, trimmed)
                 val userEntity = repo.conversations.addMessage(currentThreadId, "user", trimmed)
+                userMessageId = userEntity.id
                 threadActivityAtMs = System.currentTimeMillis()
                 messages.add(UiMessage(userEntity.id, "user", trimmed))
                 val assistantEntity = repo.conversations.addMessage(currentThreadId, "assistant", "")
                 assistantId = assistantEntity.id
                 messages.add(UiMessage(assistantEntity.id, "assistant", ""))
-                val history = repo.conversations.loadChatMessages(currentThreadId)
+                val history = sanitizeChatHistory(
+                    repo.conversations.loadChatMessages(currentThreadId)
+                )
                 fun updateBubble() {
                     val index = messages.indexOfFirst { it.id == assistantEntity.id }
                     if (index >= 0) {
@@ -268,6 +273,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         if (finalContent.isEmpty()) {
                             repo.conversations.deleteMessage(id)
                             messages.removeAll { it.id == id }
+                            val uid = userMessageId
+                            if (uid != null) {
+                                repo.conversations.deleteMessage(uid)
+                                messages.removeAll { it.id == uid }
+                            }
                         } else {
                             repo.conversations.updateMessage(id, finalContent)
                             if (tid != null) repo.conversations.touchThread(tid)

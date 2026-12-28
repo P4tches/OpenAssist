@@ -44,9 +44,30 @@ android {
         unitTests.isReturnDefaultValues = true
     }
     lint {
-        // lifecycle-runtime 2.8.x lint detector is incompatible with AGP 8.7's
-        // bundled lint/Kotlin analysis API and crashes release lint.
+        // lifecycle-runtime 2.8.x and compose-runtime lint detectors are
+        // incompatible with AGP 8.7's bundled lint/Kotlin analysis API and
+        // crash lint on this project.
         disable += "NullSafeMutableLiveData"
+        disable += listOf(
+            "AutoboxingStateCreation",
+            "AutoboxingStateValueProperty",
+            "CoroutineCreationDuringComposition",
+            "FlowOperatorInvokedInComposition",
+            "ComposableLambdaParameterNaming",
+            "ComposableLambdaParameterPosition",
+            "ComposableNaming",
+            "StateFlowValueCalledInComposition",
+            "CompositionLocalNaming",
+            "FrequentlyChangingValue",
+            "MutableCollectionMutableState",
+            "ProduceStateDoesNotAssignValue",
+            "RememberReturnType",
+            "RememberInComposition",
+            "OpaqueUnitKey",
+            "UnrememberedMutableState",
+            "UnrememberedAnimatable",
+            "UnrememberedMutableInteractionSource"
+        )
     }
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -66,10 +87,14 @@ dependencies {
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material.icons)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
     implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
+    testImplementation(platform(libs.androidx.compose.bom))
+    testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.robolectric)
     testImplementation(libs.androidx.datastore.preferences)
     testImplementation(libs.androidx.room.runtime)

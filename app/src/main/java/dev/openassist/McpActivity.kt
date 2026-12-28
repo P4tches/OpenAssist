@@ -1141,7 +1141,7 @@ private fun McpServerToolsDialog(
 }
 
 @Composable
-private fun McpServerEditorDialog(
+internal fun McpServerEditorDialog(
     server: McpServerConfig,
     isNew: Boolean,
     existingClientSecret: String,

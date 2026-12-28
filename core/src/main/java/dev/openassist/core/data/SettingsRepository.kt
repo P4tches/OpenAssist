@@ -17,6 +17,7 @@ import dev.openassist.core.model.WakeWordConfig
 import dev.openassist.core.provider.ProviderPresets
 import dev.openassist.core.wake.WakeWordDetector
 import dev.openassist.core.wake.WakeWordTemplate
+import dev.openassist.core.wake.WakeWordTuning
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -152,7 +153,11 @@ class SettingsRepository(
 
     val wakeWords: Flow<List<WakeWordConfig>> = store.data.map { prefs ->
         val raw = prefs[Keys.WAKE_WORDS]
-        if (raw != null) decodeWakeWords(raw) else legacyWakeWord(prefs)
+        if (raw != null) {
+            decodeWakeWords(raw)
+        } else {
+            legacyWakeWord(prefs).ifEmpty { defaultWakeWords() }
+        }
     }
 
     val wakeWordPhrase: Flow<String> = wakeWords.map { words ->
@@ -465,7 +470,11 @@ class SettingsRepository(
     suspend fun saveWakeWord(word: WakeWordConfig) {
         val cleaned = word.copy(
             phrase = word.phrase.trim().ifBlank { "Hey Assistant" },
-            template = word.template.trim()
+            template = word.template.trim(),
+            threshold = word.threshold?.coerceIn(
+                WakeWordTuning.MIN_THRESHOLD,
+                WakeWordTuning.MAX_THRESHOLD
+            )
         )
         val updated = wakeWords.first().filterNot { it.id == cleaned.id } + cleaned
         store.edit { prefs ->
@@ -478,8 +487,34 @@ class SettingsRepository(
     }
 
     suspend fun updateWakeWordPhrase(id: String, phrase: String) {
+        val cleanedPhrase = phrase.trim().ifBlank { "Hey Assistant" }
         val updated = wakeWords.first().map { word ->
-            if (word.id == id) word.copy(phrase = phrase.trim().ifBlank { "Hey Assistant" }) else word
+            if (word.id == id) {
+                word.copy(
+                    phrase = cleanedPhrase,
+                    // A threshold tuned for the old phrase does not apply to a new one.
+                    threshold = if (word.phrase.trim() == cleanedPhrase) word.threshold else null
+                )
+            } else {
+                word
+            }
+        }
+        store.edit { prefs ->
+            prefs[Keys.WAKE_WORDS] = json.encodeToString(
+                ListSerializer(WakeWordConfig.serializer()), updated
+            )
+            prefs.remove(Keys.WAKE_WORD_PHRASE)
+            prefs.remove(Keys.WAKE_WORD_TEMPLATE)
+        }
+    }
+
+    suspend fun setWakeWordThreshold(id: String, threshold: Float?) {
+        val cleaned = threshold?.coerceIn(
+            WakeWordTuning.MIN_THRESHOLD,
+            WakeWordTuning.MAX_THRESHOLD
+        )
+        val updated = wakeWords.first().map { word ->
+            if (word.id == id) word.copy(threshold = cleaned) else word
         }
         store.edit { prefs ->
             prefs[Keys.WAKE_WORDS] = json.encodeToString(
@@ -504,6 +539,14 @@ class SettingsRepository(
     suspend fun clearWakeWords() {
         store.edit { prefs ->
             prefs[Keys.WAKE_WORDS] = "[]"
+            prefs.remove(Keys.WAKE_WORD_PHRASE)
+            prefs.remove(Keys.WAKE_WORD_TEMPLATE)
+        }
+    }
+
+    suspend fun resetWakeWords() {
+        store.edit { prefs ->
+            prefs.remove(Keys.WAKE_WORDS)
             prefs.remove(Keys.WAKE_WORD_PHRASE)
             prefs.remove(Keys.WAKE_WORD_TEMPLATE)
         }
@@ -858,6 +901,12 @@ class SettingsRepository(
         const val CHIME_SOUND_BONG = "bong"
         const val CHIME_SOUND_DING_BONG = "ding_bong"
         const val DEFAULT_CHIME_SOUND = CHIME_SOUND_DING_BONG
+
+        /** Default wake phrases for a fresh install; persisted once the user edits the list. */
+        fun defaultWakeWords(): List<WakeWordConfig> = listOf(
+            WakeWordConfig(id = "default-hey", phrase = "Hey Assistant"),
+            WakeWordConfig(id = "default-okay", phrase = "Okay Assistant")
+        )
 
         fun normalizeTtsEngine(engine: String?): String = when (engine) {
             TTS_ENGINE_SYSTEM,

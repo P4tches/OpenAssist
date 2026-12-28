@@ -1,7 +1,9 @@
 package dev.openassist.data
 
 import android.content.Context
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.room.Room
 import dev.openassist.core.data.ConversationRepository
 import dev.openassist.core.data.SecretCipher
@@ -9,9 +11,10 @@ import dev.openassist.core.data.SecretStore
 import dev.openassist.core.data.SettingsRepository
 import dev.openassist.core.data.db.AppDatabase
 import dev.openassist.core.model.McpServerConfig
+import dev.openassist.core.model.ProviderConfig
 import dev.openassist.core.model.SkillConfig
 import dev.openassist.core.model.WakeWordConfig
-import dev.openassist.core.model.ProviderConfig
+import dev.openassist.core.wake.WakeWordTuning
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -68,19 +71,8 @@ class DataLayerTest {
     }
 
     @Test
-    fun settingsRepositoryPersistsThemeOnboardingAndTools() = runBlocking {
-        val file = File(context.cacheDir, "settings-test-${UUID.randomUUID()}.preferences_pb")
-        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-        val store = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
-        try {
-            val testCipher = object : SecretCipher {
-                override fun encrypt(plainText: String): String =
-                    java.util.Base64.getEncoder().encodeToString(plainText.toByteArray())
-                override fun decrypt(encoded: String): String =
-                    String(java.util.Base64.getDecoder().decode(encoded))
-            }
-            val settings = SettingsRepository(context, store, SecretStore(context, testCipher))
-
+    fun `settings repository persists appearance interface and tool settings`() = runBlocking {
+        withSettings { settings, store ->
             assertFalse(settings.onboardingCompleted.first())
             assertFalse(settings.allowShell.first())
             assertEquals(SettingsRepository.THEME_MODE_AUTO, settings.themeMode.first())
@@ -188,8 +180,6 @@ class DataLayerTest {
                 mapOf("X-Api-Key" to "mcp-header-secret"),
                 settings.mcpServers.first().single().headers
             )
-            val storedMcpJson = settings.mcpServers.first().single()
-            assertEquals(mapOf("X-Api-Key" to "mcp-header-secret"), storedMcpJson.headers)
             val rawDataStore = store.data.first().asMap().values.joinToString("\n") { it.toString() }
             assertFalse(rawDataStore.contains("mcp-header-secret"))
             settings.setMcpServerDisabledTools("srv", listOf(" beta ", "alpha", "beta"))
@@ -201,7 +191,12 @@ class DataLayerTest {
             assertFalse(settings.mcpServers.first().single().enabled)
             settings.deleteMcpServer("srv")
             assertTrue(settings.mcpServers.first().isEmpty())
+        }
+    }
 
+    @Test
+    fun `settings repository persists profiles skills and wake words`() = runBlocking {
+        withSettings { settings, store ->
             val profile = ProviderConfig(
                 id = "profile-test",
                 name = "Local",
@@ -231,7 +226,7 @@ class DataLayerTest {
             )
             settings.saveProfile(defaultPromptProfile, null)
             val storedDefault = settings.profiles.first().first { it.id == "default-prompt" }
-            assertEquals(dev.openassist.core.model.ProviderConfig.DEFAULT_SYSTEM_PROMPT, storedDefault.systemPrompt)
+            assertEquals(ProviderConfig.DEFAULT_SYSTEM_PROMPT, storedDefault.systemPrompt)
             assertFalse(storedDefault.systemPromptCustom)
             settings.deleteProfile("default-prompt")
 
@@ -266,18 +261,72 @@ class DataLayerTest {
             settings.deleteSkill("skill-test")
             assertTrue(settings.skills.first().isEmpty())
 
+            assertEquals(
+                listOf("Hey Assistant", "Okay Assistant"),
+                settings.wakeWords.first().map { it.phrase }
+            )
+            settings.clearWakeWords()
+            assertTrue(settings.wakeWords.first().isEmpty())
+            settings.resetWakeWords()
+            assertEquals(
+                listOf("Hey Assistant", "Okay Assistant"),
+                settings.wakeWords.first().map { it.phrase }
+            )
+            settings.clearWakeWords()
             settings.saveWakeWord(WakeWordConfig(id = "w1", phrase = "  Hey Assistant  ", template = "abc"))
             settings.saveWakeWord(WakeWordConfig(id = "w2", phrase = "OK Assistant", template = "def"))
             assertEquals(
                 listOf("Hey Assistant", "OK Assistant"),
                 settings.wakeWords.first().map { it.phrase }
             )
+            settings.setWakeWordThreshold("w1", 99f)
+            assertEquals(
+                WakeWordTuning.MAX_THRESHOLD,
+                settings.wakeWords.first().first { it.id == "w1" }.threshold!!,
+                1e-5f
+            )
+            settings.setWakeWordThreshold("w1", 0f)
+            assertEquals(
+                WakeWordTuning.MIN_THRESHOLD,
+                settings.wakeWords.first().first { it.id == "w1" }.threshold!!,
+                1e-5f
+            )
+            settings.setWakeWordThreshold("w1", 0.15f)
+            assertEquals(0.15f, settings.wakeWords.first().first { it.id == "w1" }.threshold)
+            settings.saveWakeWord(
+                settings.wakeWords.first().first { it.id == "w2" }.copy(threshold = 0.10f)
+            )
+            assertEquals(0.10f, settings.wakeWords.first().first { it.id == "w2" }.threshold)
             settings.updateWakeWordPhrase("w1", "Hey Helper")
             assertEquals("Hey Helper", settings.wakeWords.first().first { it.id == "w1" }.phrase)
+            // Changing the phrase invalidates its calibrated threshold.
+            assertNull(settings.wakeWords.first().first { it.id == "w1" }.threshold)
+            settings.updateWakeWordPhrase("w2", "  OK Assistant  ")
+            assertEquals(0.10f, settings.wakeWords.first().first { it.id == "w2" }.threshold)
+            assertNull(settings.wakeWords.first().first { it.id == "w1" }.threshold)
             settings.deleteWakeWord("w1")
             assertEquals(listOf("w2"), settings.wakeWords.first().map { it.id })
             settings.clearWakeWords()
             assertTrue(settings.wakeWords.first().isEmpty())
+        }
+    }
+
+    private suspend fun withSettings(
+        block: suspend (SettingsRepository, DataStore<Preferences>) -> Unit
+    ) {
+        val file = File(context.cacheDir, "settings-test-${UUID.randomUUID()}.preferences_pb")
+        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val store = PreferenceDataStoreFactory.create(scope = scope, produceFile = { file })
+        try {
+            val testCipher = object : SecretCipher {
+                override fun encrypt(plainText: String): String =
+                    java.util.Base64.getEncoder().encodeToString(plainText.toByteArray())
+
+                override fun decrypt(encoded: String): String =
+                    String(java.util.Base64.getDecoder().decode(encoded))
+            }
+            val settings = SettingsRepository(context, store, SecretStore(context, testCipher))
+            block(settings, store)
         } finally {
             scope.cancel()
             file.delete()

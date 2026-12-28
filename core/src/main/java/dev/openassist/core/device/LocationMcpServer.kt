@@ -42,6 +42,7 @@ class LocationMcpServer(context: Context) : McpInProcessServer {
         )
     )
 
+    @Suppress("MissingPermission")
     override suspend fun callTool(toolName: String, arguments: JsonObject): String {
         if (toolName != "get_current_location") {
             return errorJson("Unknown location tool: $toolName")

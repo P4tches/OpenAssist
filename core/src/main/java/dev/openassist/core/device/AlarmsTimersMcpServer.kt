@@ -180,6 +180,7 @@ internal object TimerNotifications {
         manager.createNotificationChannel(channel)
     }
 
+    @Suppress("MissingPermission")
     fun notifyFinished(context: Context, timer: DeviceTimer) {
         ensureChannel(context)
         val launchIntent = context.packageManager

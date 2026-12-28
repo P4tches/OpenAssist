@@ -35,4 +35,15 @@ class HomeDisplayPolicyTest {
         assertEquals(60_000L, HomeDisplayPolicy.IDLE_DIM_DELAY_MS)
         assertEquals(0.15f, HomeDisplayPolicy.FALLBACK_DIMMED_BRIGHTNESS, 1e-6f)
     }
+
+    @Test
+    fun `speech duration estimate grows with words and punctuation`() {
+        assertEquals(0L, HomeDisplayPolicy.estimateSpeechDurationMs("   "))
+        val short = HomeDisplayPolicy.estimateSpeechDurationMs("Hello there")
+        val long = HomeDisplayPolicy.estimateSpeechDurationMs(
+            "Hello there. This is a much longer response with several words."
+        )
+        assertTrue(short >= 2_000L)
+        assertTrue(long > short)
+    }
 }

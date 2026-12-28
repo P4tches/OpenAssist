@@ -2,6 +2,7 @@ package dev.openassist.core.provider
 
 import dev.openassist.core.model.ProviderConfig
 import dev.openassist.core.model.ProviderType
+import dev.openassist.core.model.ThinkingLevel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -123,7 +124,8 @@ class ProviderPresetsTest {
             systemPrompt = "custom prompt",
             systemPromptCustom = true,
             temperature = 0.2,
-            maxTokens = 2048
+            maxTokens = 2048,
+            thinkingLevel = ThinkingLevel.LOW
         )
         val applied = ProviderPresets.find(ProviderPresets.DEEPSEEK)!!.applyTo(original)
         assertEquals("p1", applied.id)
@@ -131,6 +133,7 @@ class ProviderPresetsTest {
         assertEquals("custom prompt", applied.systemPrompt)
         assertEquals(0.2, applied.temperature, 0.0)
         assertEquals(2048, applied.maxTokens)
+        assertEquals(ThinkingLevel.LOW, applied.thinkingLevel)
         assertEquals("deepseek", applied.presetId)
         assertEquals(ProviderType.OPENAI, applied.type)
         assertEquals("https://api.deepseek.com", applied.baseUrl)

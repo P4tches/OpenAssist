@@ -19,6 +19,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,7 +56,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -64,6 +67,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -81,7 +85,10 @@ import dev.openassist.core.display.HomeDisplayPolicy
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 
 
 /**
@@ -458,6 +465,75 @@ private fun HomeDisplayActive(
     errorColor: Color,
     onStopSpeaking: () -> Unit
 ) {
+    val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val minScrollSpeedPx = with(density) { 10.dp.toPx() }
+    val maxScrollSpeedPx = with(density) { 48.dp.toPx() }
+    val isDraggedState = scrollState.interactionSource.collectIsDraggedAsState()
+    val currentResponseText by rememberUpdatedState(lastResponse)
+    var speechStartNanos by remember { mutableStateOf(0L) }
+
+    LaunchedEffect(streaming) {
+        if (streaming) {
+            speechStartNanos = 0L
+            scrollState.scrollTo(0)
+        }
+    }
+    LaunchedEffect(lastResponse.isBlank()) {
+        if (lastResponse.isBlank()) {
+            speechStartNanos = 0L
+            scrollState.scrollTo(0)
+        }
+    }
+    LaunchedEffect(ttsSpeaking) {
+        if (!ttsSpeaking) return@LaunchedEffect
+        val start = withFrameNanos { it }
+        if (speechStartNanos == 0L) speechStartNanos = start
+        var lastApplied = scrollState.value
+        var lastUpdate = 0L
+        var pauseUntil = 0L
+        while (isActive) {
+            val now = withFrameNanos { it }
+            val current = scrollState.value
+            val max = scrollState.maxValue
+            val userInteracting = isDraggedState.value || abs(current - lastApplied) > 1
+            if (userInteracting) {
+                // Let the user take over freely; resume slowly after they stop.
+                speechStartNanos = now
+                pauseUntil = now + 1_500_000_000L
+                lastApplied = current
+                continue
+            }
+            if (now < pauseUntil || current >= max) {
+                lastApplied = current
+                continue
+            }
+            if (lastUpdate != 0L && now - lastUpdate < 32_000_000L) {
+                continue
+            }
+            val dtSec = if (lastUpdate == 0L) {
+                0.016f
+            } else {
+                ((now - lastUpdate) / 1_000_000_000f).coerceIn(0.001f, 0.1f)
+            }
+            lastUpdate = now
+            val elapsedSec =
+                ((now - speechStartNanos) / 1_000_000_000f).coerceAtLeast(0f)
+            val totalSec =
+                HomeDisplayPolicy.estimateSpeechDurationMs(currentResponseText) / 1000f
+            val remainingSec = (totalSec - elapsedSec).coerceAtLeast(0.5f)
+            val remainingPx = (max - current).toFloat()
+            val speedPx = (remainingPx / remainingSec)
+                .coerceIn(minScrollSpeedPx, maxScrollSpeedPx)
+            val target = (current + speedPx * dtSec).roundToInt()
+                .coerceIn(current, max)
+            if (target > current) {
+                scrollState.scrollTo(target)
+            }
+            lastApplied = scrollState.value
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -547,7 +623,7 @@ private fun HomeDisplayActive(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
+                                .verticalScroll(scrollState)
                                 .padding(vertical = 8.dp),
                             horizontalAlignment = if (textAlign == TextAlign.Center) {
                                 Alignment.CenterHorizontally
