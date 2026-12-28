@@ -7,6 +7,11 @@ import dev.openassist.core.shell.ShellExecutor
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -26,6 +31,15 @@ class ChatEngineChimeTest {
         model = "m",
         allowInsecureTls = true
     )
+
+    private fun advertisedToolNames(requestBody: String): List<String> {
+        val tools = Json.parseToJsonElement(requestBody).jsonObject["tools"] as? JsonArray
+            ?: return emptyList()
+        return tools.mapNotNull { element ->
+            element.jsonObject["function"]?.jsonObject?.get("name")
+                ?.jsonPrimitive?.contentOrNull
+        }
+    }
 
     @Test
     fun `model can acknowledge a request with a chime and end the turn`() = runBlocking {
@@ -61,8 +75,9 @@ data: [DONE]
             assertEquals("", texts.toString())
             assertEquals(1, chimeCount)
             val request = server.takeRequest().body.readUtf8()
-            assertTrue(request.contains("acknowledge_request"))
-            assertFalse(request.contains("run_shell"))
+            val toolNames = advertisedToolNames(request)
+            assertTrue("acknowledge_request" in toolNames)
+            assertFalse("run_shell" in toolNames)
             // No second provider call should be attempted after a chime acknowledgement.
             assertEquals(1, server.requestCount)
         } finally {
@@ -100,7 +115,7 @@ data: [DONE]
             )
             assertEquals(0, chimeCount)
             val request = server.takeRequest().body.readUtf8()
-            assertFalse(request.contains("acknowledge_request"))
+            assertFalse("acknowledge_request" in advertisedToolNames(request))
         } finally {
             server.shutdown()
             temp.deleteRecursively()

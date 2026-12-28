@@ -2,13 +2,19 @@ package dev.openassist.core.provider
 
 import dev.openassist.core.engine.ChatEngine
 import dev.openassist.core.mcp.McpClient
+import dev.openassist.core.mcp.McpInProcessServer
+import dev.openassist.core.mcp.McpTool
 import dev.openassist.core.model.ChatMessage
 import dev.openassist.core.model.McpServerConfig
 import dev.openassist.core.model.ProviderConfig
 import dev.openassist.core.shell.ShellExecutor
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
@@ -184,6 +190,90 @@ data: [DONE]
         } finally {
             providerServer.shutdown()
             mcpServer.shutdown()
+        }
+    }
+
+    @Test
+    fun `executes independent in-process tool calls concurrently`() = runBlocking {
+        val providerServer = MockWebServer()
+        providerServer.start()
+        try {
+            providerServer.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody(
+                        """data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"mcp_alpha_ping","arguments":"{}"}},{"index":1,"id":"call_b","function":{"name":"mcp_beta_ping","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+"""
+                    )
+            )
+            providerServer.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "text/event-stream")
+                    .setBody(
+                        """data: {"choices":[{"delta":{"content":"Both done."}}]}
+
+data: [DONE]
+
+"""
+                    )
+            )
+            val config = ProviderConfig(
+                name = "test",
+                baseUrl = providerServer.url("/v1").toString(),
+                model = "m",
+                allowInsecureTls = true
+            )
+            val temp = Files.createTempDirectory("openassist-parallel-tools-test").toFile()
+            val engine = ChatEngine(
+                ProviderClient(),
+                ShellExecutor(File(temp, "conversation_workspaces")),
+                mcp = McpClient()
+            )
+            val started = AtomicInteger(0)
+            val bothStarted = CompletableDeferred<Unit>()
+            val texts = StringBuilder()
+            engine.run(
+                config = config,
+                apiKey = "k",
+                history = listOf(ChatMessage("user", "ping both")),
+                allowShell = false,
+                onText = { texts.append(it) },
+                inProcessServers = listOf(
+                    BarrierServer("alpha", "Alpha", started, bothStarted),
+                    BarrierServer("beta", "Beta", started, bothStarted)
+                )
+            )
+            assertTrue(texts.toString().contains("Both done."))
+            providerServer.takeRequest()
+            val second = providerServer.takeRequest().body.readUtf8()
+            assertTrue(second.contains("alpha"))
+            assertTrue(second.contains("beta"))
+        } finally {
+            providerServer.shutdown()
+        }
+    }
+
+    private class BarrierServer(
+        override val id: String,
+        override val name: String,
+        private val started: AtomicInteger,
+        private val bothStarted: CompletableDeferred<Unit>
+    ) : McpInProcessServer {
+        override val description: String = "Test server"
+
+        override suspend fun listTools(): List<McpTool> = listOf(
+            McpTool("ping", "Ping", "{\"type\":\"object\",\"properties\":{}}")
+        )
+
+        override suspend fun callTool(toolName: String, arguments: JsonObject): String {
+            if (started.incrementAndGet() == 2) bothStarted.complete(Unit)
+            withTimeout(1_500L) { bothStarted.await() }
+            return """{"ok":true,"server":"$id"}"""
         }
     }
 

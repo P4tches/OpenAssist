@@ -40,6 +40,7 @@ import androidx.compose.ui.window.DialogProperties
 import dev.openassist.core.data.OpenAssistRepository
 import dev.openassist.core.model.ProviderConfig
 import dev.openassist.core.model.ProviderType
+import dev.openassist.core.model.ThinkingLevel
 import dev.openassist.core.provider.ProviderException
 import dev.openassist.core.provider.ProviderPresets
 import kotlinx.coroutines.launch
@@ -74,6 +75,7 @@ fun ProfileEditorDialog(
     var systemPrompt by remember(profile.id) { mutableStateOf(profile.systemPrompt) }
     var temperature by remember(profile.id) { mutableStateOf(profile.temperature.toString()) }
     var maxTokens by remember(profile.id) { mutableStateOf(profile.maxTokens.toString()) }
+    var thinkingLevel by remember(profile.id) { mutableStateOf(profile.thinkingLevel) }
     var headersText by remember(profile.id) {
         mutableStateOf(profile.headers.entries.joinToString("\n") { "${it.key}: ${it.value}" })
     }
@@ -82,6 +84,7 @@ fun ProfileEditorDialog(
     var allowInsecure by remember(profile.id) { mutableStateOf(profile.allowInsecureTls) }
     var presetMenuOpen by remember { mutableStateOf(false) }
     var typeMenuOpen by remember { mutableStateOf(false) }
+    var thinkingMenuOpen by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<String?>(null) }
     var fetchStatus by remember { mutableStateOf<String?>(null) }
     var fetching by remember { mutableStateOf(false) }
@@ -110,6 +113,7 @@ fun ProfileEditorDialog(
             systemPromptCustom = systemPrompt != ProviderConfig.DEFAULT_SYSTEM_PROMPT,
             temperature = temperature.toDoubleOrNull()?.coerceIn(0.0, 2.0) ?: 0.7,
             maxTokens = maxTokens.toIntOrNull()?.coerceAtLeast(1) ?: 4096,
+            thinkingLevel = thinkingLevel,
             headers = headers,
             extraBody = extraBody.ifBlank { "{}" },
             stream = stream,
@@ -381,7 +385,7 @@ fun ProfileEditorDialog(
                     )
                     ResetSettingButton(
                         "System prompt",
-                        "the default conversational voice prompt"
+                        "the default quick-assistant voice prompt"
                     ) { systemPrompt = ProviderConfig.DEFAULT_SYSTEM_PROMPT }
                 }
                 Row(
@@ -412,6 +416,45 @@ fun ProfileEditorDialog(
                     )
                     ResetSettingButton("Max tokens", "4096") { maxTokens = "4096" }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        OutlinedButton(
+                            onClick = { thinkingMenuOpen = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Thinking: ${thinkingLevel.label}")
+                        }
+                        DropdownMenu(
+                            expanded = thinkingMenuOpen,
+                            onDismissRequest = { thinkingMenuOpen = false }
+                        ) {
+                            ThinkingLevel.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.label) },
+                                    onClick = {
+                                        thinkingLevel = option
+                                        thinkingMenuOpen = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    ResetSettingButton("Thinking", ThinkingLevel.OFF.label) {
+                        thinkingLevel = ThinkingLevel.OFF
+                    }
+                }
+                Text(
+                    if (thinkingLevel.enabled) {
+                        "Thinking sends reasoning_effort on OpenAI-compatible profiles or an Anthropic thinking budget; temperature is fixed at 1."
+                    } else {
+                        "Thinking is off by default. Extra body JSON fields still override these settings."
+                    },
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top,

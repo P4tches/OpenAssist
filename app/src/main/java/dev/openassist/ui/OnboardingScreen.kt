@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,6 +83,7 @@ import dev.openassist.core.model.ProviderConfig
 import dev.openassist.core.model.WakeWordConfig
 import dev.openassist.core.provider.ProviderPresets
 import dev.openassist.core.wake.WakeWordDetector
+import dev.openassist.core.wake.WakeWordTuning
 import dev.openassist.voice.OnDeviceTtsRuntime
 import dev.openassist.voice.TtsModelDownloader
 import dev.openassist.voice.TtsModelSpec
@@ -135,11 +137,14 @@ fun OnboardingScreen(onFinish: () -> Unit) {
     val activeId by repo.settings.activeProfileId.collectAsStateWithLifecycle(initialValue = null)
     val persistedMode by repo.settings.setupMode.collectAsStateWithLifecycle(initialValue = null)
     val wakePhrase by repo.settings.wakeWordPhrase.collectAsStateWithLifecycle(initialValue = "Hey Assistant")
-    val wakeTemplate by repo.settings.wakeWordTemplate.collectAsStateWithLifecycle(initialValue = null)
     val wakeWords by repo.settings.wakeWords.collectAsStateWithLifecycle(initialValue = emptyList())
     val wakeSensitivity by repo.settings.wakeWordSensitivity.collectAsStateWithLifecycle(
         initialValue = WakeWordDetector.DEFAULT_SENSITIVITY
     )
+    val configuredWakeWords = wakeWords.filter { it.phrase.isNotBlank() }
+    val calibratedWakeCount = configuredWakeWords.count { it.threshold != null }
+    val calibratedWakeSensitivity = configuredWakeWords.firstOrNull()?.threshold
+        ?.let { WakeWordTuning.sensitivityForThreshold(it) }
     val ttsVoiceName by repo.settings.ttsVoiceName.collectAsStateWithLifecycle(initialValue = null)
     val onDeviceVoiceName by repo.settings.onDeviceVoiceName.collectAsStateWithLifecycle(initialValue = null)
     val ttsEngine by repo.settings.ttsEngine.collectAsStateWithLifecycle(
@@ -168,8 +173,9 @@ fun OnboardingScreen(onFinish: () -> Unit) {
     var existingKey by remember { mutableStateOf("") }
     var statusMessage by remember { mutableStateOf<String?>(null) }
     var phraseDraft by remember { mutableStateOf("Hey Assistant") }
-    var showEnrollment by remember { mutableStateOf(false) }
-    var showCalibration by remember { mutableStateOf(false) }
+    var calibrationQueue by remember { mutableStateOf<List<WakeWordConfig>>(emptyList()) }
+    var calibrationIndex by remember { mutableStateOf(0) }
+    var calibrationApplying by remember { mutableStateOf(false) }
     var showVoicePicker by remember { mutableStateOf(false) }
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var micRequested by remember { mutableStateOf(false) }
@@ -287,6 +293,9 @@ fun OnboardingScreen(onFinish: () -> Unit) {
             selectedModeId = persistedMode
         }
     }
+    LaunchedEffect(step) {
+        statusMessage = null
+    }
     LaunchedEffect(wakePhrase) {
         if (phraseDraft != wakePhrase) phraseDraft = wakePhrase
     }
@@ -377,13 +386,21 @@ fun OnboardingScreen(onFinish: () -> Unit) {
         }
     }
 
+    fun runPendingMicActionIfGranted() {
+        val granted = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
+        val action = pendingMicAction ?: return
+        pendingMicAction = null
+        action()
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         refreshPermissions()
-        val action = pendingMicAction
-        pendingMicAction = null
-        if (granted && action != null) action()
+        if (granted) runPendingMicActionIfGranted() else pendingMicAction = null
     }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -421,7 +438,10 @@ fun OnboardingScreen(onFinish: () -> Unit) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refreshPermissions()
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshPermissions()
+                runPendingMicActionIfGranted()
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -459,6 +479,25 @@ fun OnboardingScreen(onFinish: () -> Unit) {
         previewTts.stop()
         if (isOnDevice) previewTts.selectOnDeviceVoice(name) else previewTts.selectSystemVoice(name)
         previewTts.speak("Hi, I'm OpenAssist. This is how my voice sounds.")
+    }
+
+    fun startCalibration() {
+        scope.launch {
+            val phrase = phraseDraft.trim().ifBlank { "Hey Assistant" }
+            val stored = repo.settings.wakeWords.first()
+            val first = stored.firstOrNull()
+            val words = if (first == null) {
+                repo.settings.saveWakeWord(WakeWordConfig(phrase = phrase))
+                repo.settings.wakeWords.first()
+            } else if (first.phrase.trim() != phrase) {
+                repo.settings.saveWakeWord(first.copy(phrase = phrase, threshold = null))
+                repo.settings.wakeWords.first()
+            } else {
+                stored
+            }
+            calibrationQueue = words.filter { it.phrase.isNotBlank() }
+            calibrationIndex = 0
+        }
     }
 
     fun finishSetup() {
@@ -589,10 +628,11 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                         mode = selectedMode,
                         phraseDraft = phraseDraft,
                         onPhraseChange = { phraseDraft = it },
-                        wakeTemplatePresent = phraseDraft.isNotBlank(),
-                        sensitivity = wakeSensitivity,
+                        phraseCount = configuredWakeWords.size.coerceAtLeast(1),
+                        calibratedCount = calibratedWakeCount,
+                        sensitivity = calibratedWakeSensitivity ?: wakeSensitivity,
                         statusMessage = statusMessage,
-                        onCalibrate = { showCalibration = true }
+                        onCalibrate = { withMicPermission { startCalibration() } }
                     )
                     4 -> VoiceStep(
                         mode = selectedMode,
@@ -619,8 +659,9 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                         mode = selectedMode,
                         profiles = profiles,
                         activeId = activeId,
-                        wakePhrase = wakePhrase,
-                        wakeTemplatePresent = phraseDraft.isNotBlank(),
+                        wakePhrases = configuredWakeWords.map { it.phrase.trim() }
+                            .ifEmpty { listOf(phraseDraft.trim().ifBlank { "Hey Assistant" }) },
+                        calibratedWakeCount = calibratedWakeCount,
                         ttsVoiceName = activeVoiceName,
                         voiceOptions = voiceOptions,
                         readyPermissions = readyPermissions,
@@ -679,53 +720,50 @@ fun OnboardingScreen(onFinish: () -> Unit) {
         )
     }
 
-    if (showEnrollment) {
-        WakeWordEnrollmentDialog(
-            phrase = phraseDraft.ifBlank { "Hey Assistant" },
-            inputDeviceKey = audioInputDevice,
-            onDismiss = { showEnrollment = false },
-            onEnrolled = { template ->
-                scope.launch {
-                    val phrase = phraseDraft.trim().ifBlank { "Hey Assistant" }
-                    val existing = wakeWords.firstOrNull()
-                    val word = if (existing != null) {
-                        existing.copy(phrase = phrase, template = template.encode())
-                    } else {
-                        WakeWordConfig(phrase = phrase, template = template.encode())
+    val calibrationWord = calibrationQueue.getOrNull(calibrationIndex)
+    if (calibrationWord != null) {
+        val phrase = calibrationWord.phrase.trim().ifBlank { "Hey Assistant" }
+        val total = calibrationQueue.size
+        val completedBefore = calibrationIndex
+        key(calibrationWord.id) {
+            WakeWordCalibrationDialog(
+                phrase = phrase,
+                inputDeviceKey = audioInputDevice,
+                stepLabel = "Phrase ${calibrationIndex + 1} of $total",
+                onDismiss = {
+                    calibrationApplying = false
+                    calibrationQueue = emptyList()
+                    calibrationIndex = 0
+                    if (completedBefore > 0) {
+                        statusMessage = "Calibrated $completedBefore of $total wake phrase(s)"
                     }
-                    repo.settings.saveWakeWord(word)
-                    repo.settings.setWakeWordEnabled(true)
-                    WakeWordService.sync(context, repo)
-                    showEnrollment = false
-                    statusMessage = "Wake phrase enrolled"
-                }
-            }
-        )
-    }
-
-    if (showCalibration) {
-        WakeWordCalibrationDialog(
-            phrase = phraseDraft.trim().ifBlank { "Hey Assistant" },
-            inputDeviceKey = audioInputDevice,
-            onDismiss = { showCalibration = false },
-            onApply = { sensitivity, result ->
-                scope.launch {
-                    repo.settings.setWakeWordSensitivity(sensitivity)
-                    val phrase = phraseDraft.trim().ifBlank { "Hey Assistant" }
-                    val existing = repo.settings.wakeWords.first().firstOrNull()
-                    if (existing == null) {
-                        repo.settings.saveWakeWord(WakeWordConfig(phrase = phrase))
-                    } else if (existing.phrase.trim() != phrase) {
-                        repo.settings.updateWakeWordPhrase(existing.id, phrase)
+                    scope.launch { WakeWordService.sync(context, repo) }
+                },
+                onApply = { _, result ->
+                    if (!calibrationApplying) {
+                        calibrationApplying = true
+                        scope.launch {
+                            try {
+                                repo.settings.setWakeWordThreshold(
+                                    calibrationWord.id,
+                                    result.threshold
+                                )
+                                if (calibrationIndex + 1 < calibrationQueue.size) {
+                                    calibrationIndex += 1
+                                } else {
+                                    calibrationQueue = emptyList()
+                                    calibrationIndex = 0
+                                    WakeWordService.sync(context, repo)
+                                    statusMessage = "Calibrated all $total wake phrase(s)"
+                                }
+                            } finally {
+                                calibrationApplying = false
+                            }
+                        }
                     }
-                    WakeWordService.sync(context, repo)
-                    statusMessage =
-                        "Wake sensitivity set to ${(sensitivity * 100).roundToInt()}% " +
-                        "(${result.detections}/${result.attempts} detected)"
-                    showCalibration = false
                 }
-            }
-        )
+            )
+        }
     }
 
     if (showVoicePicker) {
@@ -1061,45 +1099,64 @@ private fun WakeWordStep(
     mode: SetupMode?,
     phraseDraft: String,
     onPhraseChange: (String) -> Unit,
-    wakeTemplatePresent: Boolean,
+    phraseCount: Int,
+    calibratedCount: Int,
     sensitivity: Float,
     statusMessage: String?,
     onCalibrate: () -> Unit
 ) {
+    val phraseLabel = if (phraseCount == 1) "1 wake phrase" else "$phraseCount wake phrases"
+    val calibrationLabel = when {
+        calibratedCount <= 0 -> "not calibrated"
+        calibratedCount >= phraseCount -> "all calibrated"
+        else -> "$calibratedCount of $phraseCount calibrated"
+    }
+    val buttonLabel = when {
+        calibratedCount > 0 && phraseCount > 1 -> "Recalibrate all $phraseCount phrases"
+        calibratedCount > 0 -> "Recalibrate by voice"
+        phraseCount > 1 -> "Calibrate all $phraseCount phrases"
+        else -> "Calibrate by voice"
+    }
     StepHeader(
-        "Set up your wake word",
-        "Choose a short phrase. Wake-word detection runs entirely on this device and never goes to the cloud."
+        "Set up your wake phrases",
+        "Wake-word detection runs entirely on this device and never goes to the cloud."
     )
     OnboardingCard {
         OutlinedTextField(
             value = phraseDraft,
             onValueChange = onPhraseChange,
-            label = { Text("Wake phrase") },
+            label = { Text("First wake phrase") },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true
         )
         Text(
             if (mode == SetupMode.HOME) {
-                "Place the device where it can hear you, keep it powered, and say this phrase to start talking."
+                "Place the device where it can hear you, keep it powered, and say a wake phrase to start talking."
             } else {
-                "Say this phrase from across the room or the lock screen to start a conversation hands-free."
+                "Say a wake phrase from across the room or the lock screen to start a conversation hands-free."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
-            if (wakeTemplatePresent) {
-                "Ready: ${phraseDraft.trim()} • sensitivity ${(sensitivity * 100).roundToInt()}%"
-            } else {
-                "Enter a phrase such as “Hey Assistant” or “Ok Assistant”."
-            },
+            "Defaults: “Hey Assistant” and “Okay Assistant”.",
             style = MaterialTheme.typography.bodySmall,
-            color = if (wakeTemplatePresent) openAssistSuccessColor() else MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            "$phraseLabel • $calibrationLabel • first phrase sensitivity ${(sensitivity * 100).roundToInt()}%",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (calibratedCount > 0) openAssistSuccessColor() else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            "Calibrate by voice walks through each configured phrase in turn. Add, remove, or recalibrate phrases later in Settings.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         OutlinedButton(
             enabled = phraseDraft.isNotBlank(),
             onClick = onCalibrate
-        ) { Text(if (sensitivity == WakeWordDetector.DEFAULT_SENSITIVITY) "Calibrate by voice" else "Recalibrate by voice") }
+        ) { Text(buttonLabel) }
     }
     statusMessage?.let {
         Text(
@@ -1262,8 +1319,8 @@ private fun DoneStep(
     mode: SetupMode?,
     profiles: List<ProviderConfig>,
     activeId: String?,
-    wakePhrase: String,
-    wakeTemplatePresent: Boolean,
+    wakePhrases: List<String>,
+    calibratedWakeCount: Int,
     ttsVoiceName: String?,
     voiceOptions: List<TtsVoiceInfo>,
     readyPermissions: Int,
@@ -1278,7 +1335,11 @@ private fun DoneStep(
     OnboardingCard {
         SummaryRow("Setup type", mode?.title ?: "Gemini App Replacement")
         SummaryRow("LLM provider", activeProfile?.displayName ?: "Not selected")
-        SummaryRow("Wake word", "“$wakePhrase”" + if (wakeTemplatePresent) " (enrolled)" else " (not enrolled)")
+        SummaryRow(
+            "Wake phrases",
+            wakePhrases.joinToString(", ") { "“$it”" } +
+                if (calibratedWakeCount > 0) " ($calibratedWakeCount calibrated)" else ""
+        )
         SummaryRow(
             "TTS voice",
             when {
@@ -1291,9 +1352,9 @@ private fun DoneStep(
     }
     Text(
         if (mode == SetupMode.HOME) {
-            "Keep the device plugged in and place it where it can hear your wake phrase. The listener runs in the background while enabled."
+            "Keep the device plugged in and place it where it can hear your wake phrases. The listener runs in the background while enabled."
         } else {
-            "Tap Start using OpenAssist and try saying your wake phrase or using the assistant gesture. Say “stop” to end a voice conversation."
+            "Tap Start using OpenAssist and try saying one of your wake phrases or using the assistant gesture. Say “stop” to end a voice conversation."
         },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,

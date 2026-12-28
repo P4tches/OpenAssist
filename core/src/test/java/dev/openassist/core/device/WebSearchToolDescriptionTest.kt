@@ -10,8 +10,10 @@ class WebSearchToolDescriptionTest {
         val description = WebSearchMcpServer().listTools()
             .first { it.name == "web_search" }
             .description
-        assertTrue(description.contains("training cutoff"))
-        assertTrue(description.contains("releases"))
-        assertTrue(description.contains("availability"))
+        val lower = description.lowercase()
+        assertTrue(lower.contains("search"))
+        assertTrue(lower.contains("current"))
+        assertTrue(lower.contains("outdated"))
+        assertTrue(lower.contains("training cutoff"))
     }
 }

@@ -79,4 +79,26 @@ class WakeWordTuningTest {
         assertEquals(1f, choice.sensitivity, 1e-5f)
         assertEquals(WakeWordTuning.MIN_THRESHOLD, choice.threshold, 1e-5f)
     }
+
+    @Test
+    fun `phrase threshold overrides global sensitivity when calibrated`() {
+        assertEquals(
+            0.12f,
+            WakeWordTuning.effectiveThreshold(0.12f, globalSensitivity = 0f),
+            1e-5f
+        )
+        assertEquals(
+            WakeWordTuning.thresholdForSensitivity(0.75f),
+            WakeWordTuning.effectiveThreshold(null, globalSensitivity = 0.75f),
+            1e-5f
+        )
+    }
+
+    @Test
+    fun `keyword line embeds per-keyword threshold token`() {
+        assertEquals(
+            "▁HE Y ▁AS S IST ANT #0.2000",
+            WakeWordTuning.keywordLine("▁HE Y ▁AS S IST ANT", 0.2f)
+        )
+    }
 }

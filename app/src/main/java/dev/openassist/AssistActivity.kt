@@ -11,6 +11,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -110,6 +111,7 @@ import dev.openassist.voice.XAsrStreamingTranscriber
 import dev.openassist.voice.SpeakerAnchorHandoff
 import dev.openassist.voice.SpeakerGate
 import dev.openassist.voice.SpeakerVerifier
+import dev.openassist.core.wake.WakeSessionPolicy
 import dev.openassist.ui.ChatViewModel
 import dev.openassist.ui.UiMessage
 import dev.openassist.ui.home.HomeDisplayScreen
@@ -127,6 +129,12 @@ class AssistActivity : ComponentActivity() {
         const val EXTRA_RETURN_TO_SETTINGS_PANE = "return_to_settings_pane"
         const val EXTRA_RETURN_TO_MAIN = "return_to_main"
         const val ACTION_WAKE_WORD = "dev.openassist.action.WAKE_WORD"
+
+        fun internalIntent(context: android.content.Context): Intent =
+            InternalLaunchGuard.protect(context, Intent(context, AssistActivity::class.java))
+
+        fun internalWakeIntent(context: android.content.Context): Intent =
+            internalIntent(context).setAction(ACTION_WAKE_WORD)
     }
 
     private val viewModel: ChatViewModel by viewModels()
@@ -220,16 +228,21 @@ class AssistActivity : ComponentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
-        val threadId = intent?.getStringExtra(EXTRA_THREAD_ID)
-        returnToSettingsPane = intent?.getStringExtra(EXTRA_RETURN_TO_SETTINGS_PANE)
+        val internal = InternalLaunchGuard.isInternal(this, intent)
+        val threadId = if (internal) intent?.getStringExtra(EXTRA_THREAD_ID) else null
+        returnToSettingsPane = if (internal) {
+            intent?.getStringExtra(EXTRA_RETURN_TO_SETTINGS_PANE)
+        } else {
+            null
+        }
         returnBackCallback?.isEnabled = returnToSettingsPane != null
-        if (intent?.getBooleanExtra(EXTRA_RETURN_TO_MAIN, false) == true) {
+        if (internal && intent?.getBooleanExtra(EXTRA_RETURN_TO_MAIN, false) == true) {
             // Returned from Settings: keep the current conversation as-is.
             returnToSettingsPane = null
             returnBackCallback?.isEnabled = false
             return
         }
-        if (intent?.action == ACTION_WAKE_WORD) {
+        if (internal && intent?.action == ACTION_WAKE_WORD) {
             returnToSettingsPane = null
             viewModel.wakeWordActivated()
         } else if (!threadId.isNullOrBlank()) {
@@ -261,6 +274,10 @@ private fun ChatScreen(viewModel: ChatViewModel) {
     val followUpListenSeconds by repo.settings.followUpListenSeconds.collectAsStateWithLifecycle(
         initialValue = SettingsRepository.DEFAULT_FOLLOW_UP_LISTEN_SECONDS
     )
+    val continueWindowSeconds by repo.settings.wakeContinueWindowSeconds
+        .collectAsStateWithLifecycle(
+            initialValue = SettingsRepository.DEFAULT_WAKE_CONTINUE_WINDOW_SECONDS
+        )
     val audioInputDevice by repo.settings.audioInputDevice.collectAsStateWithLifecycle(initialValue = null)
     val bargeInEnabled by repo.settings.bargeInEnabled.collectAsStateWithLifecycle(initialValue = true)
     val autoFollowUpEnabled by repo.settings.autoFollowUpEnabled.collectAsStateWithLifecycle(initialValue = true)
@@ -281,6 +298,7 @@ private fun ChatScreen(viewModel: ChatViewModel) {
     var sessionTurns by remember { mutableStateOf(0) }
     var sessionNotice by remember { mutableStateOf<String?>(null) }
     var followUpDeadlineMs by remember { mutableStateOf<Long?>(null) }
+    var mainViewResetNonce by remember { mutableStateOf(0) }
     var textInput by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -333,6 +351,7 @@ private fun ChatScreen(viewModel: ChatViewModel) {
             }
 
             override fun onUtterance(text: String) {
+                Log.i("OpenAssistLatency", "utterance_submit at=${SystemClock.elapsedRealtime()} textLen=${text.length}")
                 sessionTurns++
                 sessionNotice = null
                 silenceCount = 0
@@ -397,7 +416,7 @@ private fun ChatScreen(viewModel: ChatViewModel) {
             ttsEchoText = { viewModel.echoReferenceText() },
             bargeInEnabled = { currentBargeInEnabled },
             autoFollowUpEnabled = { currentAutoFollowUpEnabled },
-            requireVerifiedSpeech = { SpeakerGate.isActive },
+            requireVerifiedSpeech = { SpeakerGate.isActive || SpeakerGate.isRequired },
             listener = sessionListener
         ).also { sessionRef[0] = it }
     }
@@ -541,21 +560,22 @@ private fun ChatScreen(viewModel: ChatViewModel) {
         SpeakerAnchorHandoff.clear()
         sessionTurns = 0
         sessionNotice = null
+        textInput = ""
         viewModel.newChat()
+        if (isHomeMode) mainViewResetNonce++
     }
 
     LaunchedEffect(viewModel.voiceActivationCount, profiles.isNotEmpty()) {
         if (viewModel.voiceActivationCount > 0 && profiles.isNotEmpty()) {
-            val focusEnabled = repo.settings.speakerFocusEnabled.first()
+            val activation = viewModel.voiceActivationCount
             val anchorPcm = SpeakerAnchorHandoff.claim()
-            if (focusEnabled && anchorPcm != null && anchorPcm.isNotEmpty()) {
-                val embedding = withContext(Dispatchers.Default) {
-                    SpeakerVerifier.embedding(context, anchorPcm)
-                }
-                SpeakerGate.setAnchor(embedding)
-            } else {
-                SpeakerGate.setAnchor(null)
-            }
+            val focusEnabled = repo.settings.speakerFocusEnabled.first()
+            // Clear any previous session's anchor before capture starts and mark
+            // the gate as required immediately when speaker focus is enabled, so
+            // speech captured while the anchor embedding is computing cannot
+            // bypass verification.
+            SpeakerGate.clear()
+            SpeakerGate.setAnchor(null, required = focusEnabled)
             continuous = true
             silenceCount = 0
             followUpDeadlineMs = null
@@ -566,6 +586,26 @@ private fun ChatScreen(viewModel: ChatViewModel) {
             ) == PackageManager.PERMISSION_GRANTED
             if (granted) listenRequest++
             else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            val embedding = if (focusEnabled && anchorPcm != null && anchorPcm.isNotEmpty()) {
+                withContext(Dispatchers.Default) {
+                    SpeakerVerifier.embedding(context, anchorPcm)
+                }
+            } else {
+                null
+            }
+            if (continuous && viewModel.voiceActivationCount == activation) {
+                if (focusEnabled && embedding == null) {
+                    // Fail closed if speaker focus is enabled but the anchor could
+                    // not be computed. Do not silently fall back to accepting all
+                    // speakers.
+                    SpeakerGate.setAnchor(null, required = true)
+                    continuous = false
+                    session()?.stopSession()
+                    sessionNotice = "Speaker check unavailable — try the wake word again."
+                } else {
+                    SpeakerGate.setAnchor(embedding, required = focusEnabled)
+                }
+            }
         }
     }
 
@@ -577,7 +617,37 @@ private fun ChatScreen(viewModel: ChatViewModel) {
     }
 
     LaunchedEffect(
+        viewModel.threadId,
+        viewModel.threadActivityAtMs,
+        continueWindowSeconds,
+        continuous,
+        listening,
         viewModel.streaming,
+        viewModel.ttsSpeaking
+    ) {
+        val threadId = viewModel.threadId ?: return@LaunchedEffect
+        if (continuous || listening || viewModel.streaming || viewModel.ttsSpeaking) {
+            return@LaunchedEffect
+        }
+        val activityAt = viewModel.threadActivityAtMs ?: return@LaunchedEffect
+        val windowMs = continueWindowSeconds * 1000L
+        while (true) {
+            val remaining = WakeSessionPolicy.remainingMs(
+                activityAt,
+                windowMs = windowMs
+            ) ?: return@LaunchedEffect
+            if (remaining <= 0L) break
+            delay(remaining)
+            if (viewModel.threadId != threadId) return@LaunchedEffect
+        }
+        // The continue-conversation window closed: clear the stale conversation
+        // so the UI returns to its idle/main view.
+        newChat()
+    }
+
+    LaunchedEffect(
+        viewModel.streaming,
+        viewModel.ttsSpeaking,
         viewModel.replyCount,
         viewModel.error,
         followUpListenSeconds,
@@ -593,12 +663,13 @@ private fun ChatScreen(viewModel: ChatViewModel) {
         if (!viewModel.streaming && viewModel.replyCount > 0 &&
             continuous && profiles.isNotEmpty()
         ) {
+            // Restart is event-driven: this effect re-runs when ttsSpeaking flips
+            // false, so there is no polling loop. A short guard still lets the
+            // TTS output tail clear before the mic re-arms.
+            if (viewModel.ttsSpeaking) return@LaunchedEffect
             if (!autoFollowUpEnabled) {
-                delay(250)
-                if (viewModel.voiceRepliesEnabled) {
-                    while (viewModel.ttsSpeaking) delay(150)
-                }
                 delay(150)
+                if (!continuous) return@LaunchedEffect
                 if (!viewModel.streaming && !viewModel.ttsSpeaking) {
                     continuous = false
                     followUpDeadlineMs = null
@@ -614,10 +685,6 @@ private fun ChatScreen(viewModel: ChatViewModel) {
                 sessionNotice = null
                 session()?.cancelListening()
                 return@LaunchedEffect
-            }
-            delay(250)
-            if (viewModel.voiceRepliesEnabled) {
-                while (viewModel.ttsSpeaking) delay(150)
             }
             delay(150)
             if (continuous && !viewModel.streaming && !viewModel.ttsSpeaking) {
@@ -723,6 +790,7 @@ private fun ChatScreen(viewModel: ChatViewModel) {
                 .ifBlank { wakePhrase },
             oledMode = homeDisplayOled,
             kioskMode = homeDisplayKiosk,
+            mainViewResetNonce = mainViewResetNonce,
             onStopSpeaking = { viewModel.stopTts() },
             onOpenSettings = { openSettings() }
         )

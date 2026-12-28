@@ -50,6 +50,7 @@ private enum class CalibrationErrorKind { Recording, Analysis }
 fun WakeWordCalibrationDialog(
     phrase: String,
     inputDeviceKey: String?,
+    stepLabel: String? = null,
     onDismiss: () -> Unit,
     onApply: (Float, WakeWordCalibrationResult) -> Unit
 ) {
@@ -236,6 +237,13 @@ fun WakeWordCalibrationDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text("Calibrate wake phrase", style = MaterialTheme.typography.headlineSmall)
+                if (!stepLabel.isNullOrBlank()) {
+                    Text(
+                        stepLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Text("“$phrase”", style = MaterialTheme.typography.titleMedium)
                 if (phase == CalibrationPhase.Countdown && countdown > 0) {
                     Text(

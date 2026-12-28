@@ -85,6 +85,8 @@ class ConversationRepository(
 
     suspend fun hasThread(threadId: String): Boolean = dao.threadById(threadId) != null
 
+    suspend fun thread(threadId: String): ThreadEntity? = dao.threadById(threadId)
+
     suspend fun mostRecentThread(): ThreadEntity? = dao.threadsList().firstOrNull()
 
     suspend fun firstThreadId(): String? = dao.threads().first().firstOrNull()?.id

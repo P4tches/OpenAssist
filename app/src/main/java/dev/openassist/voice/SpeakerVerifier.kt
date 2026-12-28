@@ -1,6 +1,7 @@
 package dev.openassist.voice
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.Log
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
@@ -49,8 +50,12 @@ object SpeakerVerifier {
         sampleRate: Int = SAMPLE_RATE
     ): FloatArray? = synchronized(lock) {
         if (audio.size < sampleRate / 4) return null
+        val start = SystemClock.elapsedRealtime()
+        val modelWasReady = extractor != null
         val ext = extractor(context) ?: return null
-        runCatching {
+        val initMs = SystemClock.elapsedRealtime() - start
+        val computeStart = SystemClock.elapsedRealtime()
+        val result = runCatching {
             val stream = ext.createStream()
             try {
                 stream.acceptWaveform(audio, sampleRate)
@@ -62,6 +67,14 @@ object SpeakerVerifier {
         }.onFailure {
             Log.w(TAG, "Could not compute speaker embedding", it)
         }.getOrNull()
+        val now = SystemClock.elapsedRealtime()
+        Log.i(
+            "OpenAssistLatency",
+            "speaker_embed samples=${audio.size} modelWasReady=$modelWasReady " +
+                "initMs=$initMs computeMs=${now - computeStart} totalMs=${now - start} " +
+                "ok=${result != null}"
+        )
+        result
     }
 
     fun similarity(a: FloatArray, b: FloatArray): Float =

@@ -17,12 +17,12 @@ class SpeakerGatePolicyTest {
     }
 
     @Test
-    fun `missing or invalid inputs fall back to accepting speech`() {
+    fun `missing or invalid inputs fail closed when an anchor is active`() {
         val anchor = floatArrayOf(1f, 0f)
         assertTrue(SpeakerGatePolicy.shouldAccept(null, anchor))
-        assertTrue(SpeakerGatePolicy.shouldAccept(anchor, null))
-        assertTrue(SpeakerGatePolicy.shouldAccept(FloatArray(0), anchor))
-        assertTrue(SpeakerGatePolicy.shouldAccept(anchor, floatArrayOf(1f, 0f, 0f)))
+        assertFalse(SpeakerGatePolicy.shouldAccept(anchor, null))
+        assertFalse(SpeakerGatePolicy.shouldAccept(FloatArray(0), anchor))
+        assertFalse(SpeakerGatePolicy.shouldAccept(anchor, floatArrayOf(1f, 0f, 0f)))
     }
 
     @Test

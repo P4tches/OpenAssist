@@ -40,11 +40,13 @@ class McpAuthManager(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = ConcurrentHashMap<String, Job>()
+    private val sockets = ConcurrentHashMap<String, ServerSocket>()
     private val _states = MutableStateFlow<Map<String, McpAuthFlowStatus>>(emptyMap())
     val states: StateFlow<Map<String, McpAuthFlowStatus>> = _states.asStateFlow()
 
     fun start(server: McpServerConfig, extraScope: String? = null) {
         jobs.remove(server.id)?.cancel()
+        sockets.remove(server.id)?.let { runCatching { it.close() } }
         update(server.id, McpAuthFlowStatus(running = true, message = "Discovering OAuth metadata…"))
         val job = scope.launch {
             var serverSocket: ServerSocket? = null
@@ -66,7 +68,7 @@ class McpAuthManager(
                     throw IllegalStateException(
                         "Could not bind OAuth callback port $port: ${e.message}"
                     )
-                }
+                }.also { sockets[server.id] = it }
                 update(server.id, McpAuthFlowStatus(
                     running = true,
                     message = "Complete authorization in your browser, then return here."
@@ -103,7 +105,10 @@ class McpAuthManager(
                     error = e.message ?: "Authorization failed"
                 ))
             } finally {
-                runCatching { serverSocket?.close() }
+                serverSocket?.let { socket ->
+                    sockets.remove(server.id, socket)
+                    runCatching { socket.close() }
+                }
             }
         }
         jobs[server.id] = job
@@ -111,6 +116,7 @@ class McpAuthManager(
 
     fun signOut(serverId: String) {
         jobs.remove(serverId)?.cancel()
+        sockets.remove(serverId)?.let { runCatching { it.close() } }
         repo.signOutMcp(serverId)
         update(serverId, McpAuthFlowStatus(running = false, message = "Signed out"))
     }
@@ -123,7 +129,7 @@ class McpAuthManager(
         _states.value = _states.value + (serverId to status)
     }
 
-    private suspend fun acceptCallback(server: ServerSocket, port: Int): String =
+    internal suspend fun acceptCallback(server: ServerSocket, port: Int): String =
         withContext(Dispatchers.IO) {
             var attempts = 0
             while (attempts < 5) {
@@ -138,9 +144,8 @@ class McpAuthManager(
                         val line = readLine(input) ?: break
                         if (line.isEmpty()) break
                     }
-                    val parts = requestLine.split(" ")
-                    val target = parts.getOrNull(1) ?: "/"
-                    val path = target.substringBefore('?')
+                    val target = parseOAuthCallbackTarget(requestLine)
+                    val path = oauthCallbackPath(target)
                     if (path != "/callback") {
                         writeHttpResponse(
                             socket = socket,
@@ -150,14 +155,11 @@ class McpAuthManager(
                         continue
                     }
                     val callbackUri = "http://127.0.0.1:$port$target"
-                    val hasCode = target.contains("code=")
-                    val hasError = target.contains("error=")
-                    val body = when {
-                        hasError -> "<html><body><h2>Authorization failed</h2><p>You can close this window and return to OpenAssist.</p></body></html>"
-                        hasCode -> "<html><body><h2>Authorization complete</h2><p>You can close this window and return to OpenAssist.</p></body></html>"
-                        else -> "<html><body><h2>Waiting for authorization</h2></body></html>"
-                    }
-                    writeHttpResponse(socket = socket, status = "200 OK", body = body)
+                    writeHttpResponse(
+                        socket = socket,
+                        status = "200 OK",
+                        body = oauthCallbackHtml(target)
+                    )
                     return@withContext callbackUri
                 } finally {
                     runCatching { socket.close() }
@@ -194,5 +196,21 @@ class McpAuthManager(
             socket.getOutputStream().write(bodyBytes)
             socket.getOutputStream().flush()
         }
+    }
+}
+
+
+internal fun parseOAuthCallbackTarget(requestLine: String): String =
+    requestLine.split(" ").getOrNull(1)?.takeIf { it.isNotBlank() } ?: "/"
+
+internal fun oauthCallbackPath(target: String): String = target.substringBefore('?')
+
+internal fun oauthCallbackHtml(target: String): String {
+    val hasCode = target.contains("code=")
+    val hasError = target.contains("error=")
+    return when {
+        hasError -> "<html><body><h2>Authorization failed</h2><p>You can close this window and return to OpenAssist.</p></body></html>"
+        hasCode -> "<html><body><h2>Authorization complete</h2><p>You can close this window and return to OpenAssist.</p></body></html>"
+        else -> "<html><body><h2>Waiting for authorization</h2></body></html>"
     }
 }

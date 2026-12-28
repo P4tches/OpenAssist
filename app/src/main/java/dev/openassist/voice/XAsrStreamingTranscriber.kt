@@ -61,6 +61,29 @@ class XAsrStreamingTranscriber(
         var utteranceSamples = 0
         val maxUtteranceSamples = sampleRate * 20
 
+        val latencyTag = "OpenAssistLatency"
+        val loopStartedAtMs = SystemClock.elapsedRealtime()
+        var segmentStartedAtMs = loopStartedAtMs
+        var segmentChunks = 0
+        var segmentSamples = 0L
+        var segmentReadMs = 0L
+        var segmentDecodeMs = 0L
+        var segmentDecodeMaxMs = 0L
+        var segmentEmitMs = 0L
+        var segmentLastPartialAtMs = 0L
+        var totalSamplesRead = 0L
+
+        fun resetSegmentStats(now: Long) {
+            segmentStartedAtMs = now
+            segmentChunks = 0
+            segmentSamples = 0L
+            segmentReadMs = 0L
+            segmentDecodeMs = 0L
+            segmentDecodeMaxMs = 0L
+            segmentEmitMs = 0L
+            segmentLastPartialAtMs = 0L
+        }
+
         fun captureDebug(samples: ShortArray, count: Int) {
             val enabled = debugSaveAudioProvider()
             if (enabled && debugRecorder == null) {
@@ -120,39 +143,85 @@ class XAsrStreamingTranscriber(
             emitEvent: suspend (TranscriptEvent) -> Unit
         ) {
             if (count <= 0 || cancelled.get()) return
+            val decodeStart = SystemClock.elapsedRealtime()
             val floats = FloatArray(count) { chunk[it] / 32768.0f }
             stream.acceptWaveform(floats, sampleRate)
             while (recognizer.isReady(stream)) {
                 recognizer.decode(stream)
             }
+            val decodeMs = SystemClock.elapsedRealtime() - decodeStart
+            segmentDecodeMs += decodeMs
+            if (decodeMs > segmentDecodeMaxMs) segmentDecodeMaxMs = decodeMs
+            segmentChunks++
+            segmentSamples += count
+            totalSamplesRead += count
             addUtteranceAudio(chunk, count)
             val text = recognizer.getResult(stream).text.trim()
             if (text.isNotEmpty() && text != lastPartialText) {
                 lastPartialText = text
+                val emitStart = SystemClock.elapsedRealtime()
                 emitEvent(TranscriptEvent.Partial(text))
+                val now = SystemClock.elapsedRealtime()
+                segmentEmitMs += now - emitStart
+                segmentLastPartialAtMs = now
             }
             if (recognizer.isEndpoint(stream)) {
+                val endpointAtMs = SystemClock.elapsedRealtime()
                 val finalText = recognizer.getResult(stream).text.trim()
                 val hadPartial = lastPartialText.isNotEmpty()
                 recognizer.reset(stream)
                 lastPartialText = ""
                 if (finalText.isNotEmpty()) {
                     val pcm = drainUtteranceAudio()
-                    val accepted = if (SpeakerGate.isActive && pcm.isNotEmpty()) {
+                    val gateActive = SpeakerGate.isRequired || SpeakerGate.isActive
+                    val speakerStart = SystemClock.elapsedRealtime()
+                    val accepted = if (gateActive) {
                         SpeakerGate.acceptsPcm16(appContext, pcm).also { ok ->
                             if (!ok) Log.d("XAsrStt", "Ignored line from a non-wake speaker")
                         }
                     } else {
                         true
                     }
+                    val speakerMs = if (gateActive) SystemClock.elapsedRealtime() - speakerStart else 0L
                     if (accepted) {
+                        val emitStart = SystemClock.elapsedRealtime()
                         emitEvent(TranscriptEvent.Result(finalText))
+                        segmentEmitMs += SystemClock.elapsedRealtime() - emitStart
                     } else if (hadPartial) {
+                        val emitStart = SystemClock.elapsedRealtime()
                         emitEvent(TranscriptEvent.Partial(""))
+                        segmentEmitMs += SystemClock.elapsedRealtime() - emitStart
                     }
+                    val finishedAtMs = SystemClock.elapsedRealtime()
+                    val audioMs = segmentSamples * 1000L / sampleRate
+                    val wallMs = finishedAtMs - segmentStartedAtMs
+                    val backlogMs = (finishedAtMs - loopStartedAtMs) -
+                        totalSamplesRead * 1000L / sampleRate
+                    val lastPartialToEndpointMs = if (segmentLastPartialAtMs > 0L) {
+                        endpointAtMs - segmentLastPartialAtMs
+                    } else {
+                        -1L
+                    }
+                    val decodeAvg = if (segmentChunks > 0) segmentDecodeMs / segmentChunks else 0L
+                    Log.i(
+                        latencyTag,
+                        "stt_line textLen=${finalText.length} audioMs=$audioMs wallMs=$wallMs " +
+                            "backlogMs=$backlogMs chunks=$segmentChunks decodeMs=$segmentDecodeMs " +
+                            "decodeAvgMs=$decodeAvg decodeMaxMs=$segmentDecodeMaxMs " +
+                            "readMs=$segmentReadMs emitMs=$segmentEmitMs " +
+                            "lastPartialToEndpointMs=$lastPartialToEndpointMs " +
+                            "speakerGate=$gateActive speakerMs=$speakerMs accepted=$accepted " +
+                            "resultAt=$finishedAtMs"
+                    )
+                    resetSegmentStats(finishedAtMs)
                 } else {
                     drainUtteranceAudio()
-                    if (hadPartial) emitEvent(TranscriptEvent.Partial(""))
+                    if (hadPartial) {
+                        val emitStart = SystemClock.elapsedRealtime()
+                        emitEvent(TranscriptEvent.Partial(""))
+                        segmentEmitMs += SystemClock.elapsedRealtime() - emitStart
+                    }
+                    resetSegmentStats(SystemClock.elapsedRealtime())
                 }
             }
         }
@@ -166,7 +235,7 @@ class XAsrStreamingTranscriber(
             }
             currentSource = initialSource
             recorder = holder.record
-            val buffer = ShortArray(2048)
+            val buffer = ShortArray(1600)
             holder.record.startRecording()
             if (holder.record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
                 emit(TranscriptEvent.Error("Could not start microphone capture"))
@@ -205,7 +274,9 @@ class XAsrStreamingTranscriber(
                     }
                 }
                 val active = holder ?: break
+                val readStart = SystemClock.elapsedRealtime()
                 val read = active.record.read(buffer, 0, buffer.size)
+                val readMs = SystemClock.elapsedRealtime() - readStart
                 if (read <= 0) {
                     if (cancelled.get()) break
                     if (read == 0) {
@@ -221,6 +292,7 @@ class XAsrStreamingTranscriber(
                     emit(TranscriptEvent.Error(message))
                     break
                 }
+                segmentReadMs += readMs
                 val chunk = ShortArray(read)
                 System.arraycopy(buffer, 0, chunk, 0, read)
                 captureDebug(chunk, read)

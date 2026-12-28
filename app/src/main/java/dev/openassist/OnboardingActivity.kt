@@ -51,7 +51,7 @@ class OnboardingActivity : ComponentActivity() {
                             if (fromSettings) {
                                 finish()
                             } else {
-                                startActivity(Intent(this@OnboardingActivity, AssistActivity::class.java))
+                                startActivity(AssistActivity.internalIntent(this@OnboardingActivity))
                                 finish()
                             }
                         }

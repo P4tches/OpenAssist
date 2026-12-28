@@ -3,6 +3,7 @@ package dev.openassist.core.provider
 import dev.openassist.core.model.ChatMessage
 import dev.openassist.core.model.ProviderConfig
 import dev.openassist.core.model.ProviderType
+import dev.openassist.core.model.ThinkingLevel
 import dev.openassist.core.model.ToolCall
 import dev.openassist.core.model.ToolSpec
 import java.io.IOException
@@ -277,9 +278,12 @@ class ProviderClient(
         return buildJsonObject {
             put("model", config.model)
             put("messages", apiMessages)
-            put("temperature", config.temperature)
+            put("temperature", effectiveTemperature(config))
             put("max_tokens", config.maxTokens.coerceAtLeast(1))
             put("stream", config.stream)
+            if (config.thinkingLevel.enabled) {
+                put("reasoning_effort", config.thinkingLevel.apiValue)
+            }
             if (tools.isNotEmpty()) {
                 put("tools", buildJsonArray {
                     tools.forEach { spec ->
@@ -361,13 +365,26 @@ class ProviderClient(
                 })
             }
         }
+        val thinkingBudget = config.thinkingLevel.anthropicBudgetTokens
+        val maxTokens = if (thinkingBudget != null) {
+            // Anthropic requires budget_tokens < max_tokens, with headroom for the reply.
+            maxOf(config.maxTokens.coerceAtLeast(1), thinkingBudget + 1024)
+        } else {
+            config.maxTokens.coerceAtLeast(1)
+        }
         return buildJsonObject {
             put("model", config.model)
-            put("max_tokens", config.maxTokens.coerceAtLeast(1))
+            put("max_tokens", maxTokens)
             if (config.systemPrompt.isNotBlank()) put("system", config.systemPrompt)
             put("messages", apiMessages)
-            put("temperature", config.temperature)
+            put("temperature", effectiveTemperature(config))
             put("stream", config.stream)
+            if (thinkingBudget != null) {
+                put("thinking", buildJsonObject {
+                    put("type", "enabled")
+                    put("budget_tokens", thinkingBudget)
+                })
+            }
             if (tools.isNotEmpty()) {
                 put("tools", buildJsonArray {
                     tools.forEach { spec ->
@@ -382,6 +399,9 @@ class ProviderClient(
             mergeExtraBody(config)
         }
     }
+
+    private fun effectiveTemperature(config: ProviderConfig): Double =
+        if (config.thinkingLevel.enabled) 1.0 else config.temperature
 
     private fun parseToolInput(arguments: String): JsonElement {
         if (arguments.isBlank()) return JsonObject(emptyMap())

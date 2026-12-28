@@ -1,0 +1,93 @@
+name: Build app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-app-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build-release-apk
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: android-actions/setup-android@v4
+
+      - name: Install Android SDK platform
+        run: sdkmanager --install "platforms;android-36" "build-tools;35.0.0"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate signing secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OPENASSIST_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.OPENASSIST_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.OPENASSIST_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.OPENASSIST_KEY_PASSWORD }}
+        run: |
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing repository secret OPENASSIST_${name}"
+              exit 1
+            fi
+          done
+
+      - name: Decode release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.OPENASSIST_KEYSTORE_BASE64 }}
+        run: printf "%s" "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/openassist-release.keystore"
+
+      - name: Build release APK
+        env:
+          OPENASSIST_KEYSTORE: ${{ runner.temp }}/openassist-release.keystore
+          OPENASSIST_KEYSTORE_PASSWORD: ${{ secrets.OPENASSIST_KEYSTORE_PASSWORD }}
+          OPENASSIST_KEY_ALIAS: ${{ secrets.OPENASSIST_KEY_ALIAS }}
+          OPENASSIST_KEY_PASSWORD: ${{ secrets.OPENASSIST_KEY_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --console=plain
+
+      - name: Name release APK
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk dist/OpenAssist.apk
+
+      - name: Upload OpenAssist.apk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenAssist.apk
+          path: dist/OpenAssist.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Read app version
+        id: version
+        run: |
+          version=$(sed -n 's/.*versionName = "\(.*\)"/\1/p' app/build.gradle.kts)
+          test -n "$version"
+          echo "name=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v${{ steps.version.outputs.name }}-build.${{ github.run_number }}"
+          gh release create "$tag" dist/OpenAssist.apk \
+            --repo "${{ github.repository }}" \
+            --target "${{ github.sha }}" \
+            --title "OpenAssist v${{ steps.version.outputs.name }} (build ${{ github.run_number }})" \
+            --generate-notes

@@ -12,6 +12,11 @@ import dev.openassist.core.provider.ProviderClient
 import dev.openassist.core.provider.StreamEvent
 import dev.openassist.core.shell.ShellExecutor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -110,14 +115,21 @@ class ChatEngine(
         val enabledSkills = skills
             .filter { it.enabled && it.name.isNotBlank() && it.instructions.isNotBlank() }
             .associateBy { it.name.trim().lowercase() }
-        for (server in mcpServers.filter { it.enabled }) {
-            val discovered = try {
-                mcp.listTools(server)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
-            }
+        val enabledMcpServers = mcpServers.filter { it.enabled }
+        val remoteTools = coroutineScope {
+            enabledMcpServers.map { server ->
+                async {
+                    try {
+                        mcp.listTools(server)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll()
+        }
+        for ((server, discovered) in enabledMcpServers.zip(remoteTools)) {
             val slug = sanitizeToolName(server.name.ifBlank { server.url }).take(24)
             val disabledTools = server.disabledTools.toSet()
             for (tool in discovered) {
@@ -142,14 +154,20 @@ class ChatEngine(
                 )
             }
         }
-        for (server in inProcessServers) {
-            val discovered = try {
-                server.listTools()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
-            }
+        val inProcessTools = coroutineScope {
+            inProcessServers.map { server ->
+                async {
+                    try {
+                        server.listTools()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll()
+        }
+        for ((server, discovered) in inProcessServers.zip(inProcessTools)) {
             val slug = sanitizeToolName(server.id).take(24)
             for (tool in discovered) {
                 val base = sanitizeToolName("mcp_${slug}_${tool.name}")
@@ -227,43 +245,51 @@ class ChatEngine(
 
             var limitNoticeSent = false
             var chimeRequested = false
-            for (call in calls) {
-                if (call.name == CHIME_TOOL_NAME) {
-                    chimeRequested = true
-                    messages.add(
-                        ChatMessage(
-                            role = "tool",
-                            content = "{\"acknowledged\":true}",
-                            toolCallId = call.id
-                        )
-                    )
-                    continue
+            val results = arrayOfNulls<String>(calls.size)
+            // Execute independent tool calls concurrently, while keeping calls
+            // to the same server (and shell commands) in their original order.
+            val lanes = linkedMapOf<String, MutableList<Pair<Int, ToolCall>>>()
+            for ((index, call) in calls.withIndex()) {
+                when {
+                    call.name == CHIME_TOOL_NAME -> {
+                        chimeRequested = true
+                        results[index] = "{\"acknowledged\":true}"
+                    }
+                    toolCallCount >= toolCallLimit -> {
+                        results[index] = toolLimitNotice
+                        limitNoticeSent = true
+                    }
+                    else -> {
+                        toolCallCount++
+                        onToolCall(toolCallCount)
+                        val lane = toolExecutionLane(call, mcpBindings)
+                        lanes.getOrPut(lane) { mutableListOf() }.add(index to call)
+                    }
                 }
-                if (toolCallCount >= toolCallLimit) {
-                    messages.add(
-                        ChatMessage(
-                            role = "tool",
-                            content = toolLimitNotice,
-                            toolCallId = call.id
-                        )
-                    )
-                    limitNoticeSent = true
-                    continue
+            }
+            if (lanes.isNotEmpty()) {
+                coroutineScope {
+                    for (laneCalls in lanes.values) {
+                        launch(Dispatchers.IO) {
+                            for ((index, call) in laneCalls) {
+                                results[index] = executeTool(
+                                    call,
+                                    allowShell,
+                                    mcpBindings,
+                                    enabledSkills,
+                                    conversationWorkspaceId
+                                )
+                            }
+                        }
+                    }
                 }
-                toolCallCount++
-                onToolCall(toolCallCount)
-                val result = executeTool(
-                    call,
-                    allowShell,
-                    mcpBindings,
-                    enabledSkills,
-                    conversationWorkspaceId
-                )
+            }
+            for (index in calls.indices) {
                 messages.add(
                     ChatMessage(
                         role = "tool",
-                        content = result,
-                        toolCallId = call.id
+                        content = results[index] ?: "{\"error\":\"Tool execution failed\"}",
+                        toolCallId = calls[index].id
                     )
                 )
             }
@@ -277,6 +303,19 @@ class ChatEngine(
                 }
                 toolsExhausted = true
             }
+        }
+    }
+
+    private fun toolExecutionLane(
+        call: ToolCall,
+        mcpBindings: Map<String, McpBinding>
+    ): String {
+        if (call.name == SHELL_TOOL_NAME) return "shell"
+        if (call.name == USE_SKILL_TOOL_NAME) return "skill:${call.id}"
+        return when (val binding = mcpBindings[call.name]) {
+            is McpBinding.Remote -> "remote:${binding.server.id}"
+            is McpBinding.InProcess -> "inproc:${binding.server.id}"
+            null -> "unknown:${call.id}"
         }
     }
 

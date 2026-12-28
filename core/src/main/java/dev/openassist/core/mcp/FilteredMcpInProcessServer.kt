@@ -1,6 +1,8 @@
 package dev.openassist.core.mcp
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** Wraps an in-process MCP server and hides disabled tool names from discovery. */
 internal class FilteredMcpInProcessServer(
@@ -15,5 +17,9 @@ internal class FilteredMcpInProcessServer(
         delegate.listTools().filterNot { it.name in disabledToolNames }
 
     override suspend fun callTool(toolName: String, arguments: JsonObject): String =
-        delegate.callTool(toolName, arguments)
+        if (toolName in disabledToolNames) {
+            buildJsonObject { put("error", "Tool is disabled: $toolName") }.toString()
+        } else {
+            delegate.callTool(toolName, arguments)
+        }
 }

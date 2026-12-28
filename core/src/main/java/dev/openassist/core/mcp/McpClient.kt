@@ -103,7 +103,7 @@ data class McpClientHandlers(
         buildJsonObject { put("action", "decline") }
     },
     val onLog: (level: String, logger: String?, data: JsonElement?) -> Unit = { _, _, _ -> },
-    val onListChanged: (String) -> Unit = {}
+    val onListChanged: (serverId: String, kind: String) -> Unit = { _, _ -> }
 )
 
 /**
@@ -115,7 +115,9 @@ data class McpClientHandlers(
 class McpClient(
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
     private val credentials: McpCredentialStore = InMemoryMcpCredentialStore(),
-    private val handlers: McpClientHandlers = McpClientHandlers()
+    private val handlers: McpClientHandlers = McpClientHandlers(),
+    private val toolCacheTtlMs: Long = DEFAULT_TOOL_CACHE_TTL_MS,
+    private val nowMs: () -> Long = { System.currentTimeMillis() }
 ) {
     companion object {
         const val LATEST_PROTOCOL_VERSION = "2025-11-25"
@@ -126,20 +128,58 @@ class McpClient(
             "2024-11-05"
         )
         const val MAX_PAGINATION_PAGES = 50
+        const val DEFAULT_TOOL_CACHE_TTL_MS = 5 * 60 * 1000L
     }
 
     val oauth = McpOAuth(credentials, json)
 
+    private data class ToolCacheKey(
+        val id: String,
+        val url: String,
+        val headers: Map<String, String>,
+        val clientId: String,
+        val oauthScopes: String,
+        val authorizationServer: String,
+        val allowInsecureTls: Boolean
+    ) {
+        constructor(config: McpServerConfig) : this(
+            id = config.id,
+            url = config.url.trim(),
+            headers = config.headers,
+            clientId = config.clientId.trim(),
+            oauthScopes = config.oauthScopes.trim(),
+            authorizationServer = config.authorizationServer.trim(),
+            allowInsecureTls = config.allowInsecureTls
+        )
+    }
+
+    private data class ToolCacheEntry(
+        val key: ToolCacheKey,
+        val tools: List<McpTool>,
+        val fetchedAtMs: Long
+    )
+
     private val sessions = ConcurrentHashMap<String, Session>()
     private val mutexes = ConcurrentHashMap<String, Mutex>()
+    private val toolCache = ConcurrentHashMap<String, ToolCacheEntry>()
 
     fun invalidateSession(serverId: String) {
         sessions.remove(serverId)?.close()
+        toolCache.remove(serverId)
+    }
+
+    fun invalidateToolCache(serverId: String) {
+        toolCache.remove(serverId)
+    }
+
+    fun clearToolCache() {
+        toolCache.clear()
     }
 
     fun closeAllSessions() {
         sessions.values.forEach { runCatching { it.close() } }
         sessions.clear()
+        toolCache.clear()
     }
 
     suspend fun beginAuthorization(
@@ -163,8 +203,32 @@ class McpClient(
         invalidateSession(serverId)
     }
 
-    suspend fun listTools(config: McpServerConfig): List<McpTool> =
-        withSession(config) { session -> fetchTools(session) }
+    suspend fun listTools(
+        config: McpServerConfig,
+        forceRefresh: Boolean = false
+    ): List<McpTool> {
+        val key = ToolCacheKey(config)
+        val cached = toolCache[config.id]
+        val now = nowMs()
+        if (!forceRefresh && cached != null && cached.key == key && toolCacheTtlMs > 0 &&
+            now - cached.fetchedAtMs <= toolCacheTtlMs
+        ) {
+            return cached.tools
+        }
+        return try {
+            val tools = withSession(config) { session -> fetchTools(session) }
+            toolCache[config.id] = ToolCacheEntry(key = key, tools = tools, fetchedAtMs = nowMs())
+            tools
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!forceRefresh && cached != null && cached.key == key) {
+                cached.tools
+            } else {
+                throw e
+            }
+        }
+    }
 
     suspend fun listResources(config: McpServerConfig): List<McpResource> =
         withSession(config) { session -> fetchResources(session) }
@@ -688,9 +752,9 @@ class McpClient(
                         params?.get("data")
                     )
                 }
-                "notifications/tools/list_changed" -> handlers.onListChanged("tools")
-                "notifications/resources/list_changed" -> handlers.onListChanged("resources")
-                "notifications/prompts/list_changed" -> handlers.onListChanged("prompts")
+                "notifications/tools/list_changed" -> handlers.onListChanged(config.id, "tools")
+                "notifications/resources/list_changed" -> handlers.onListChanged(config.id, "resources")
+                "notifications/prompts/list_changed" -> handlers.onListChanged(config.id, "prompts")
                 else -> Unit
             }
         }
@@ -1364,9 +1428,9 @@ class McpClient(
                         params?.get("data")
                     )
                 }
-                "notifications/tools/list_changed" -> handlers.onListChanged("tools")
-                "notifications/resources/list_changed" -> handlers.onListChanged("resources")
-                "notifications/prompts/list_changed" -> handlers.onListChanged("prompts")
+                "notifications/tools/list_changed" -> handlers.onListChanged(config.id, "tools")
+                "notifications/resources/list_changed" -> handlers.onListChanged(config.id, "resources")
+                "notifications/prompts/list_changed" -> handlers.onListChanged(config.id, "prompts")
                 else -> Unit
             }
         }
