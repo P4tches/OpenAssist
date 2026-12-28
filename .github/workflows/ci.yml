@@ -18,7 +18,11 @@ jobs:
     name: unit-tests-and-lint
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.head_ref || github.ref }}
+          persist-credentials: false
 
       - uses: actions/setup-java@v4
         with:
